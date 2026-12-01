@@ -41,12 +41,12 @@
         <p class="status" id="upload-status" role="status" aria-live="polite"></p>
         <div class="model-picker">
           <label for="model-select">AI model</label>
-          <select id="model-select" aria-describedby="model-hint">
-            <option value="auto" selected>Auto</option>
+          <select id="model-select" aria-describedby="model-hint" disabled>
+            <option value="" selected disabled hidden>Select a model</option>
             <option value="gemini" disabled>Gemini</option>
             <option value="openai" disabled>OpenAI</option>
           </select>
-          <p id="model-hint" role="status">Checking available models…</p>
+          <p class="status" id="model-hint" role="status">Checking available models…</p>
         </div>
         <p class="upload-note" id="upload-note">Use public judgments only. Briefs and answers send extracted text to Gemini or OpenAI.</p>
       </div>
@@ -63,9 +63,16 @@
       <aside class="panel ledger" aria-labelledby="ledger-title">
         <div class="panel-head">
           <h2 id="ledger-title">Citation ledger</h2>
+          <button class="button button-secondary suggest-button" type="button" id="suggest-button" hidden aria-describedby="suggest-hint">Find more with AI</button>
         </div>
         <p class="panel-message" id="ledger-message" role="status">Source citations will appear here as soon as extraction finishes.</p>
+        <p class="suggest-hint" id="suggest-hint" hidden>The AI suggests citations the patterns missed. Only suggestions found word for word in the judgment are added.</p>
+        <p class="status suggest-status" id="suggest-status" role="status" aria-live="polite"></p>
         <ol class="ledger-list" id="ledger-list" hidden aria-label="Citations found in the judgment"></ol>
+        <details class="rejected-suggestions" id="rejected-suggestions" hidden>
+          <summary id="rejected-summary"></summary>
+          <ul id="rejected-list"></ul>
+        </details>
       </aside>
 
       <article class="panel brief" aria-labelledby="brief-title">

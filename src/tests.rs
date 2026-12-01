@@ -65,8 +65,11 @@ async fn mock_gemini(
 }
 
 async fn upload_example(client: &reqwest::Client, app: &str) -> String {
+    upload_text(client, app, include_str!("../fixtures/mini_judgment.txt")).await
+}
+
+async fn upload_text(client: &reqwest::Client, app: &str, contents: &str) -> String {
     let boundary = "nyayabrief-test-boundary";
-    let contents = include_str!("../fixtures/mini_judgment.txt");
     let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"judgment.txt\"\r\nContent-Type: text/plain\r\n\r\n{contents}\r\n--{boundary}--\r\n");
     let upload = client.post(format!("{app}/api/judgments")).header("content-type", format!("multipart/form-data; boundary={boundary}"))
         .body(body).send().await.unwrap();
@@ -163,7 +166,7 @@ async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Val
 }
 
 #[tokio::test]
-async fn openai_handles_briefs_and_questions_when_gemini_is_rate_limited_or_absent() {
+async fn openai_handles_selected_requests_without_automatic_switching() {
     let gemini_requests = Arc::new(AtomicUsize::new(0));
     let requests = Arc::clone(&gemini_requests);
     let rate_limited = move || {
@@ -178,11 +181,24 @@ async fn openai_handles_briefs_and_questions_when_gemini_is_rate_limited_or_abse
     let openai = OpenAi::with_test_endpoint(format!("{providers}/openai"));
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
+    let question = "What did the bridge inspection find?";
     for primary in [Some(gemini), None] {
+        let has_gemini = primary.is_some();
         let models = Models::with_test_providers(primary, Some(openai.clone()));
         let app = serve(router(AppState::new(models))).await;
         let judgment = upload_example(&client, &app).await;
-        let brief: Value = client.post(format!("{judgment}/summarise")).send().await.unwrap()
+
+        if has_gemini {
+            let failed_brief = client.post(format!("{judgment}/summarise?model=gemini"))
+                .send().await.unwrap();
+            assert_eq!(failed_brief.status(), StatusCode::BAD_GATEWAY);
+            let failed_answer = client.post(format!("{judgment}/ask"))
+                .json(&json!({ "question": question })).send().await.unwrap();
+            assert_eq!(failed_answer.status(), StatusCode::BAD_GATEWAY);
+        }
+
+        let model = if has_gemini { "openai" } else { "auto" };
+        let brief: Value = client.post(format!("{judgment}/summarise?model={model}")).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(brief["case_title"], "River School v. District Board");
         assert_eq!(brief["bench"], "");
@@ -190,39 +206,13 @@ async fn openai_handles_briefs_and_questions_when_gemini_is_rate_limited_or_abse
         assert_eq!(brief["stats"]["used_in_brief"], 1);
 
         let answer: Value = client.post(format!("{judgment}/ask"))
-            .json(&json!({"question": "What did the bridge inspection find?"})).send().await.unwrap()
+            .json(&json!({"question": question, "model": model})).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(answer["withheld"], false);
         assert_eq!(answer["answer"], "The inspection found loose bolts.");
     }
     // Two requests (brief, answer), each tried once plus three transient retries.
     assert_eq!(gemini_requests.load(Ordering::SeqCst), 8);
-}
-
-#[tokio::test]
-async fn gemini_retries_an_overloaded_model_then_uses_the_fallback_model() {
-    let overloaded = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&overloaded);
-    let busy = move || {
-        let counter = Arc::clone(&counter);
-        async move {
-            counter.fetch_add(1, Ordering::SeqCst);
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-    };
-    let fallback_requests = Arc::new(AtomicUsize::new(0));
-    let model = serve(Router::new().route("/busy", post(busy)).route("/gemini", post(mock_gemini))
-        .with_state(Arc::clone(&fallback_requests))).await;
-    let gemini = Gemini::with_test_endpoint(format!("{model}/busy")).with_test_fallback(format!("{model}/gemini"));
-    let app = serve(router(AppState::new(Models::with_test_providers(Some(gemini), None)))).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let judgment = upload_example(&client, &app).await;
-    let brief: Value = client.post(format!("{judgment}/summarise")).send().await.unwrap()
-        .error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(brief["case_title"], "River School v. District Board");
-    // The primary model is tried once plus three transient retries before the switch.
-    assert_eq!(overloaded.load(Ordering::SeqCst), 4);
-    assert!(fallback_requests.load(Ordering::SeqCst) >= 1);
 }
 
 #[tokio::test]
@@ -242,4 +232,37 @@ async fn check_endpoint_sorts_citations_into_verified_review_and_invented_withou
 
     let empty = client.post(format!("{judgment}/check")).json(&json!({"text": "  "})).send().await.unwrap();
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+}
+
+async fn mock_suggestions(Json(request): Json<Value>) -> Json<Value> {
+    let context: Value = serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
+    assert!(context["already_found"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
+    let draft = json!({"citations": [
+        {"text": "bridge inspection record", "page": 2},
+        {"text": "Rule 14(3) of the Motor Vehicle Permit Rules, 1989", "page": 2},
+        {"text": "Tara Sen v. Town Board", "page": 2},
+        {"text": "Kesavananda Bharati v. State of Kerala", "page": 1}
+    ]});
+    model_envelope(&draft.to_string())
+}
+
+#[tokio::test]
+async fn suggested_citations_are_kept_only_when_found_in_the_judgment() {
+    let model = serve(Router::new().route("/gemini", post(mock_suggestions))).await;
+    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
+    let app = serve(router(AppState::new(models))).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let contents = include_str!("../fixtures/mini_judgment.txt").replace(
+        "the best evidence of the safety risk.",
+        "the best evidence of the safety risk. The Board relied on Rule 14(3) of the Motor Vehicle Permit Rules, 1989.",
+    );
+    let judgment = upload_text(&client, &app, &contents).await;
+    let report: Value = client.post(format!("{judgment}/suggest")).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(report["found"].as_array().unwrap().len(), 1);
+    assert_eq!(report["found"][0]["raw"], "Rule 14(3) of the Motor Vehicle Permit Rules, 1989");
+    assert_eq!(report["found"][0]["page"], 2);
+    assert_eq!(report["duplicates"], 1);
+    assert_eq!(report["rejected"], json!(["bridge inspection record", "Kesavananda Bharati v. State of Kerala"]));
 }

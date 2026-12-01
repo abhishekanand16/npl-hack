@@ -230,6 +230,13 @@ p { margin: 0; }
 .check-invented .check-badge { background: var(--invented-tint); color: var(--invented); }
 .check-detail { margin: 4px 0 0; color: var(--muted); font-size: .83rem; }
 .ledger-item .evidence blockquote { font-size: .8rem; }
+.suggest-button { padding: 5px 10px; font-size: .8rem; white-space: nowrap; }
+.suggest-hint, .suggest-status { margin: 0; padding: 8px 23px 0; color: var(--muted); font-size: .8rem; }
+.suggest-status:empty { display: none; }
+.ai-found .ledger-pages { color: var(--verified); font-weight: 500; }
+.rejected-suggestions { margin: 0 23px 16px; color: var(--muted); font-size: .8rem; }
+.rejected-suggestions summary { cursor: pointer; }
+.rejected-suggestions ul { margin: 6px 0 0; padding-inline-start: 18px; }
 .evidence { margin-top: 4px; color: var(--muted); font-size: .83rem; }
 .evidence summary { width: fit-content; max-width: 100%; cursor: pointer; color: var(--verified); font-weight: 500; }
 .evidence-tag { color: var(--muted); }

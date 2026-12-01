@@ -7,6 +7,7 @@ mod models;
 mod openai;
 mod retrieve;
 mod session;
+mod suggest;
 mod verify;
 
 use axum::{
@@ -223,6 +224,27 @@ async fn check_citations(
     Ok(Json(judgment.verifier.check(&judgment.pages, text)))
 }
 
+#[derive(Deserialize)]
+struct SuggestQuery {
+    #[serde(default)]
+    model: ModelChoice,
+}
+
+/// Asks the model for citations the ledger missed and keeps only those found in the text.
+async fn suggest_citations(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    query: Result<Query<SuggestQuery>, QueryRejection>,
+) -> Result<Json<suggest::SuggestionReport>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use model=auto, gemini or openai."))?;
+    let judgment = state.judgment(id)?;
+    let suggestions = state.models.suggest_citations(&judgment, query.model).await?;
+    let report = tokio::task::spawn_blocking(move || suggest::admit(&judgment.pages, &judgment.citations, suggestions))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The suggested citations could not be checked."))?;
+    Ok(Json(report))
+}
+
 async fn ask(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -259,6 +281,7 @@ fn router(state: AppState) -> Router {
         .route("/api/judgments/{id}/summarise", post(summarise))
         .route("/api/judgments/{id}/ask", post(ask))
         .route("/api/judgments/{id}/check", post(check_citations))
+        .route("/api/judgments/{id}/suggest", post(suggest_citations))
         .fallback_service(ServeDir::new(web_root))
         .with_state(state)
 }
