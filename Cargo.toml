@@ -6,7 +6,6 @@ rust-version = "1.92"
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
-dotenvy = "0.15"
 form_urlencoded = "1"
 pdf-extract = "0.12"
 regex = "1"

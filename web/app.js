@@ -4,6 +4,8 @@ const dropZone = document.querySelector("#drop-zone");
 const fileName = document.querySelector("#file-name");
 const fileDetails = document.querySelector("#file-details");
 const uploadStatus = document.querySelector("#upload-status");
+const modelSelect = document.querySelector("#model-select");
+const modelHint = document.querySelector("#model-hint");
 const ledgerList = document.querySelector("#ledger-list");
 const ledgerMessage = document.querySelector("#ledger-message");
 const metrics = document.querySelector("#metrics");
@@ -73,6 +75,27 @@ async function api(path, options) {
   }
   if (!body) throw new Error("The server returned a response NyayaBrief could not read.");
   return body;
+}
+
+async function loadModelOptions() {
+  try {
+    const models = await api("/api/models", { cache: "no-store" });
+    for (const option of modelSelect.options) {
+      if (option.value === "auto") continue;
+      const model = models[option.value];
+      option.disabled = !model;
+      option.textContent += model ? ` · ${model}` : " · API key needed";
+    }
+    if (models.gemini && models.openai) {
+      setStatus(modelHint, "Auto tries Gemini first, then OpenAI if needed.");
+    } else if (models.gemini || models.openai) {
+      setStatus(modelHint, `Auto uses ${models.gemini ? "Gemini" : "OpenAI"}.`);
+    } else {
+      setStatus(modelHint, "Add a Gemini or OpenAI key in .env to enable generation.");
+    }
+  } catch {
+    setStatus(modelHint, "Model choices could not be loaded. Refresh to try again.", "error");
+  }
 }
 
 function kanoonLink(text, url, className, citation = text) {
@@ -207,7 +230,9 @@ async function loadBrief(language = state.language) {
   state.summary?.abort();
   state.summary = null;
   retryBrief.hidden = true;
-  const cached = state.briefs.get(language);
+  const model = modelSelect.value;
+  const cacheKey = `${model}:${language}`;
+  const cached = state.briefs.get(cacheKey);
   if (cached) {
     setStatus(briefStatus, "");
     renderBrief(cached, language);
@@ -221,9 +246,10 @@ async function loadBrief(language = state.language) {
   const writing = language === "hi" ? "Writing and checking the Hindi brief…" : "Writing and checking the brief…";
   setStatus(briefStatus, writing, "busy");
   try {
-    const brief = await api(`/api/judgments/${state.judgment.id}/summarise?lang=${language}`, { method: "POST", signal: controller.signal });
+    const params = new URLSearchParams({ lang: language, model });
+    const brief = await api(`/api/judgments/${state.judgment.id}/summarise?${params}`, { method: "POST", signal: controller.signal });
     if (state.summary !== controller) return;
-    state.briefs.set(language, brief);
+    state.briefs.set(cacheKey, brief);
     renderBrief(brief, language);
     setStatus(briefStatus, "");
   } catch (error) {
@@ -233,6 +259,14 @@ async function loadBrief(language = state.language) {
   } finally {
     if (state.summary === controller) state.summary = null;
   }
+}
+
+function clearAnswer() {
+  state.question?.abort();
+  state.question = null;
+  askButton.disabled = false;
+  questionResults.hidden = true;
+  setStatus(questionStatus, "");
 }
 
 async function uploadFile(file) {
@@ -246,11 +280,10 @@ async function uploadFile(file) {
   }
   state.upload?.abort();
   state.summary?.abort();
-  state.question?.abort();
+  clearAnswer();
   const controller = new AbortController();
   state.upload = controller;
   state.summary = null;
-  state.question = null;
   state.judgment = null;
   state.briefs.clear();
   updateLanguages();
@@ -265,9 +298,6 @@ async function uploadFile(file) {
   retryBrief.hidden = true;
   questionSection.hidden = true;
   questionInput.value = "";
-  askButton.disabled = false;
-  questionResults.hidden = true;
-  setStatus(questionStatus, "");
   setStatus(briefStatus, "Waiting for text extraction.");
   setStatus(uploadStatus, "Extracting text and citations…", "busy");
 
@@ -339,7 +369,8 @@ questionForm.addEventListener("submit", async event => {
   setStatus(questionStatus, "Finding relevant passages…", "busy");
   try {
     const result = await api(`/api/judgments/${state.judgment.id}/ask`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }), signal: controller.signal,
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question, model: modelSelect.value }), signal: controller.signal,
     });
     if (state.question !== controller) return;
     setStatus(questionStatus, "");
@@ -380,8 +411,13 @@ dropZone.addEventListener("drop", event => {
   }
 });
 retryBrief.addEventListener("click", () => void loadBrief());
+modelSelect.addEventListener("change", () => {
+  clearAnswer();
+  void loadBrief();
+});
 for (const button of languageButtons) {
   button.addEventListener("click", () => {
     if (button.dataset.language !== state.language) void loadBrief(button.dataset.language);
   });
 }
+void loadModelOptions();

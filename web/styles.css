@@ -24,7 +24,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { cursor: pointer; }
 a { color: var(--verified); text-underline-offset: .2em; }
 :focus-visible { outline: 2px solid var(--verified); outline-offset: 4px; }
@@ -112,6 +112,24 @@ p { margin: 0; }
 .file-details { margin-top: 2px; }
 .upload-note { margin: 10px 0 0; }
 .upload-tray > .status { margin-top: 10px; }
+.model-picker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 12px;
+}
+.model-picker label { color: var(--ink); font-size: .9rem; font-weight: 600; }
+.model-picker select {
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid #b7ad9d;
+  border-radius: 6px;
+}
+.model-picker p { grid-column: 1 / -1; color: var(--muted); font-size: .83rem; }
 .drop-zone .button { margin-top: 16px; }
 
 .button {
