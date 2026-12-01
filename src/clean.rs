@@ -17,15 +17,18 @@ const FOOTER_ZONE: usize = 3;
 static MARGIN_LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-H]$").unwrap());
 static PAGE_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s+)?[0-9]{1,4}(?:\s+of\s+[0-9]{1,4})?$").unwrap());
-static SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:digitally\s+signed\s+by\b.*|signature\s+not\s+verified|reason:?|date:\s*[0-9]{4}[.\-/][0-9]{2}[.\-/][0-9]{2}.*|[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s*(?:IST|[+-][0-9]{2}:?[0-9]{2}))?)$").unwrap()
+static SIGNATURE_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:digitally\s+signed\s+by\b.*|signature\s+not\s+verified)$").unwrap()
+});
+static SIGNATURE_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:reason:?|date:\s*[0-9]{4}[.\-/][0-9]{2}[.\-/][0-9]{2}.*|[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s*(?:IST|[+-][0-9]{2}:?[0-9]{2}))?)$").unwrap()
 });
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\u{a0}\u{2000}-\u{200a}\u{202f}\u{3000}]+").unwrap());
 static WORD_DASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\p{L})[\u{2010}\u{2011}\u{2013}](\p{L})").unwrap());
 static NUMBERED_PARAGRAPH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[0-9]{1,3}(?:\.[0-9]{1,2})?\.|\((?:[0-9]{1,3}|[a-z]{1,2}|[ivxl]{1,5})\))\s").unwrap());
 static PAGE_LABEL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bpage\s+[0-9]+(?:\s+of\s+[0-9]+)?\b|^[0-9]{1,4}\s+|\s+[0-9]{1,4}$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)\bpage\s+[0-9]+(?:\s+of\s+[0-9]+)?$").unwrap());
 
 fn normalize_characters(text: &str) -> String {
     let text = text
@@ -44,8 +47,18 @@ fn normalize_characters(text: &str) -> String {
 /// A page-independent key for a header line: case-folded, with only page
 /// numbers removed. Other digits stay, so different footnote citations such as
 /// "12 (2011) 15 SCC 762" never look like one repeated footer.
-fn header_key(line: &str) -> String {
-    PAGE_LABEL.replace_all(&line.to_lowercase(), "").trim().to_owned()
+fn header_key(line: &str) -> Option<String> {
+    let lower = line.to_lowercase();
+    if let Some(label) = PAGE_LABEL.find(&lower) {
+        return Some(lower[..label.start()].trim().to_owned());
+    }
+    let key = lower.trim_start_matches(|character: char| character.is_ascii_digit()).trim_start();
+    let uppercase = |text: &str| !text.chars().any(char::is_lowercase);
+    let caption = (uppercase(line)
+        && (key.contains(" v. ") || key.contains(" versus ") || key.starts_with("thr. lrs")))
+        || line.split_once(" v. ").or_else(|| line.split_once(" versus "))
+            .is_some_and(|(left, right)| uppercase(left) && uppercase(right));
+    (key.starts_with("supreme court reports") || caption).then(|| key.to_owned())
 }
 
 fn edge_lines(lines: &[String]) -> impl Iterator<Item = usize> + '_ {
@@ -59,14 +72,14 @@ fn edge_lines(lines: &[String]) -> impl Iterator<Item = usize> + '_ {
 fn running_headers(pages: &[Vec<String>]) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for lines in pages {
-        let mut seen: Vec<String> = edge_lines(lines).map(|index| header_key(&lines[index])).collect();
+        let mut seen: Vec<String> = edge_lines(lines).filter_map(|index| header_key(&lines[index])).collect();
         seen.sort_unstable();
         seen.dedup();
         for key in seen {
             *counts.entry(key).or_default() += 1;
         }
     }
-    let threshold = (pages.len() * 3 / 10).max(3);
+    let threshold = (pages.len() * 3).div_ceil(10).max(3);
     counts.retain(|key, count| *count >= threshold && key.chars().any(char::is_alphabetic));
     counts
 }
@@ -123,8 +136,14 @@ pub(crate) fn clean_pages(pages: Vec<String>) -> Vec<String> {
                 .map(|line| SPACES.replace_all(line, " ").trim().to_owned())
                 .collect();
             let margin_letters = lines.iter().filter(|line| MARGIN_LETTER.is_match(line)).count();
+            let mut in_signature = false;
             for line in &mut lines {
-                if SIGNATURE.is_match(line) || (margin_letters >= 3 && MARGIN_LETTER.is_match(line)) {
+                if line.is_empty() {
+                    continue;
+                }
+                in_signature = SIGNATURE_MARKER.is_match(line)
+                    || (in_signature && SIGNATURE_FIELD.is_match(line));
+                if in_signature || (margin_letters >= 3 && MARGIN_LETTER.is_match(line)) {
                     line.clear();
                 }
             }
@@ -138,7 +157,9 @@ pub(crate) fn clean_pages(pages: Vec<String>) -> Vec<String> {
         for line_index in edges {
             let line = &mut lines[line_index];
             // The first page carries the real title, so its lines are never treated as headers.
-            if PAGE_NUMBER.is_match(line) || (index > 0 && headers.contains_key(&header_key(line))) {
+            if PAGE_NUMBER.is_match(line)
+                || (index > 0 && header_key(line).is_some_and(|key| headers.contains_key(&key)))
+            {
                 line.clear();
             }
         }
@@ -260,5 +281,16 @@ mod tests {
     fn short_documents_keep_repeated_lines() {
         let pages = vec!["Section 7 applies.".to_owned(), "Section 7 applies.".to_owned()];
         assert_eq!(clean_pages(pages.clone()), pages);
+    }
+
+    #[test]
+    fn preserves_repeated_legal_text_and_dates_outside_digital_signatures() {
+        let page = page(&["Date: 2025.03.12", "Reason:", "The appeal is dismissed.",
+            "The operative directions follow.", "(2017) 8 SCC 746"]);
+        let cleaned = clean_pages(vec![page; 5]);
+        assert!(cleaned.iter().all(|page| {
+            page.contains("Date: 2025.03.12") && page.contains("Reason:")
+                && page.contains("The appeal is dismissed.") && page.contains("(2017) 8 SCC 746")
+        }));
     }
 }
