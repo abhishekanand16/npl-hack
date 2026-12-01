@@ -108,9 +108,34 @@ function node(tag, className, text) {
   return element;
 }
 
+// A gavel striking its sound block, shown while work is in progress. Decorative only:
+// the status text carries the meaning for screen readers.
+const GAVEL_SVG = `<svg viewBox="0 0 24 24" focusable="false">
+  <rect class="gavel-pad" x="4" y="19" width="16" height="3" rx="1.2"/>
+  <g class="gavel-hammer">
+    <rect class="gavel-handle" x="15.2" y="5.2" width="1.7" height="10" rx=".85" transform="rotate(42 12 14.5)"/>
+    <rect class="gavel-head" x="7" y="12.5" width="9" height="5.5" rx="1.5"/>
+    <rect class="gavel-band" x="8.6" y="12.5" width="1.3" height="5.5"/>
+    <rect class="gavel-band" x="13.1" y="12.5" width="1.3" height="5.5"/>
+  </g>
+  <g class="gavel-sparks">
+    <circle class="spark spark-1" cx="6.6" cy="18.2" r="1.05"/>
+    <circle class="spark spark-2" cx="7.4" cy="17.6" r=".85"/>
+    <circle class="spark spark-3" cx="16.4" cy="18.2" r="1.05"/>
+    <circle class="spark spark-4" cx="15.6" cy="17.6" r=".85"/>
+  </g>
+</svg>`;
+
 function setStatus(element, message, status = "") {
   element.textContent = message;
   element.dataset.state = status;
+  if (status === "busy" || status === "thinking") {
+    const gavel = document.createElement("span");
+    gavel.className = "gavel";
+    gavel.setAttribute("aria-hidden", "true");
+    gavel.innerHTML = GAVEL_SVG;
+    element.prepend(gavel);
+  }
 }
 
 async function api(path, options, format = "json") {
