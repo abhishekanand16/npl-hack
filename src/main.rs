@@ -262,7 +262,11 @@ async fn ask(
         ));
     }
     let judgment = state.judgment(id)?;
-    let passages = judgment.evidence.rank(question, 6);
+    let cases: Vec<String> = judgment.citations.iter()
+        .filter(|citation| matches!(citation.kind, citations::CitationKind::Party | citations::CitationKind::Reporter | citations::CitationKind::Neutral))
+        .map(|citation| citations::normalize(&citation.raw))
+        .collect();
+    let passages = judgment.evidence.rank_question(question, 6, &cases);
     if passages.first().is_none_or(|passage| passage.score == 0.0) {
         return Ok(Json(AnswerResponse::withhold(passages)));
     }

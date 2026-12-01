@@ -58,10 +58,14 @@ cargo run --release -- eval path/to/pdfs report.json
 
 ## Demo with a public judgment
 
-1. Use a text-based Supreme Court judgment. A document with 15–40 pages is a practical demo size. Try the 18-page judgment `2025 INSC 1086`. [Download the judgment](https://api.sci.gov.in/supremecourt/2025/12633/12633_2025_4_1501_64074_Judgement_09-Sep-2025.pdf)
-2. Upload it and watch the ledger populate while the brief is being written. Look for `2022 SCC Online NCLAT 245` in the ledger and expand a source passage on a brief bullet.
-3. Ask what the court ordered, then try a question about a mayor's instructions to the resolution professional. Compare the answer or withheld message with the retrieved passages.
-4. Switch to हिन्दी and check that the citation strings retain their original form.
+A step-by-step script with expected results is in [docs/demo.md](docs/demo.md). In short:
+
+1. Upload `fixtures/test-pdfs/scr-2023-10-1155-1173.pdf` and watch the ledger fill. Expand **Source** under an entry, and under a brief bullet.
+2. In **Check a citation**, paste `Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225` (not in this judgment) and `2022 INSC 537` (needs review: the judgment cites `2022 INSC 573`).
+3. Upload `fixtures/test-pdfs/2025-insc-1086-amit-nehra.pdf` and ask what the court ordered, which precedents it relied on, and what the mayor instructed the resolution professional (withheld: not in the judgment).
+4. Press **Find more with AI** on `fixtures/test-pdfs/2024-insc-403-shriram-chits.pdf`, and switch a brief to हिन्दी.
+
+Free-tier model quotas run out quickly. If a brief fails with a rate-limit message, choose a model with quota left in `.env` (`GEMINI_MODEL`) or pick OpenAI in the **AI model** menu.
 
 Uploads accept PDF and UTF-8 text up to 20 MB. PDFs need selectable text. A PDF with fewer than 500 non-whitespace characters is treated as a likely scan. Upload a text export if you have one. Text uploads can use form feeds or `[[PAGE n]]` markers to preserve page breaks.
 
@@ -75,7 +79,7 @@ Uploads accept PDF and UTF-8 text up to 20 MB. PDFs need selectable text. A PDF 
 | Verify | Clears metadata absent from the first three pages and checks citations from the actual bullet text. Each citation is **verified** (it appears in the judgment), **needs review** (a near-identical case name or reporter citation appears, such as a misspelling or a one-digit difference; the closest source citation and its pages are shown), or **invented** (nothing like it appears). Statutes, Acts and articles are never "near": a different section, year or Act is invented. Statute and article checks require a matching number and law within 500 characters, or a mention the ledger already tied to that law through a defined short form. Invented citations stay visible. Verified citations link to Indian Kanoon search. |
 | Find more | **Find more with AI** asks the model for citations the patterns missed (short case names, rules, notifications, sections without an Act name). Nothing it returns is trusted: a suggestion must resemble a citation and match a contiguous span of the judgment with its punctuation preserved. Each match carries the page and surrounding text as evidence. Suggestions already in the ledger are counted as duplicates, and the rest are listed as rejected (`POST /api/judgments/{id}/suggest`). |
 | Check | **Check a citation** sends any pasted text through the same verifier, with no model call (`POST /api/judgments/{id}/check` with `{"text": "…"}`). Use it to test a citation, or to show that one the judgment never cites is rejected. |
-| Retrieve | Uses Okapi BM25 to attach the closest source sentence to each bullet. Scores below 0.15 are labelled weak. Questions send only the top six retrieved passages. NyayaBrief withholds answers marked unsupported by the model or containing invalid passage IDs or invented citations. |
+| Retrieve | Uses Okapi BM25 to attach the closest source sentence to each bullet. Scores below 0.15 are labelled weak. Questions send only six retrieved passages; for questions about the outcome or the precedents relied on, up to three of them are the closing passages or passages that contain a cited case. The date and bench may come from the last two pages, where neutral-citation judgments put the signatures. NyayaBrief withholds answers marked unsupported by the model or containing invalid passage IDs or invented citations. |
 
 The header shows unique ledger citations, and the unique citations in the brief that are verified, need review, or are invented. Answers are withheld if they contain a citation that is invented or only nearly matches. BM25 measures shared words, so Hindi prose against English source text can produce weak matches. Sessions live in memory until the server restarts.
 
