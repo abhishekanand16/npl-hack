@@ -2,3 +2,5 @@
 /.env
 /.env.*
 !/.env.example
+.DS_Store
+fixtures/.DS_Store
