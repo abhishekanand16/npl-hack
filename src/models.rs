@@ -231,7 +231,10 @@ impl Models {
             .redirect(Policy::none())
             .build()?;
         Ok(Self {
-            gemini: Gemini::new(client.clone(), setting("GEMINI_API_KEY"), setting("GEMINI_MODEL")),
+            gemini: Gemini::new(client.clone(), setting("GEMINI_API_KEY"), setting("GEMINI_MODEL")).map(|mut gemini| {
+                gemini.set_fallback(setting("GEMINI_FALLBACK_MODEL"));
+                gemini
+            }),
             openai: OpenAi::new(client, setting("OPENAI_API_KEY"), setting("OPENAI_MODEL")),
         })
     }

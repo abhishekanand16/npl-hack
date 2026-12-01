@@ -195,5 +195,32 @@ async fn openai_handles_briefs_and_questions_when_gemini_is_rate_limited_or_abse
         assert_eq!(answer["withheld"], false);
         assert_eq!(answer["answer"], "The inspection found loose bolts.");
     }
-    assert_eq!(gemini_requests.load(Ordering::SeqCst), 2);
+    // Two requests (brief, answer), each tried once plus three transient retries.
+    assert_eq!(gemini_requests.load(Ordering::SeqCst), 8);
+}
+
+#[tokio::test]
+async fn gemini_retries_an_overloaded_model_then_uses_the_fallback_model() {
+    let overloaded = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&overloaded);
+    let busy = move || {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    };
+    let fallback_requests = Arc::new(AtomicUsize::new(0));
+    let model = serve(Router::new().route("/busy", post(busy)).route("/gemini", post(mock_gemini))
+        .with_state(Arc::clone(&fallback_requests))).await;
+    let gemini = Gemini::with_test_endpoint(format!("{model}/busy")).with_test_fallback(format!("{model}/gemini"));
+    let app = serve(router(AppState::new(Models::with_test_providers(Some(gemini), None)))).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let judgment = upload_example(&client, &app).await;
+    let brief: Value = client.post(format!("{judgment}/summarise")).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(brief["case_title"], "River School v. District Board");
+    // The primary model is tried once plus three transient retries before the switch.
+    assert_eq!(overloaded.load(Ordering::SeqCst), 4);
+    assert!(fallback_requests.load(Ordering::SeqCst) >= 1);
 }

@@ -12,12 +12,15 @@ In the project directory, create `.env` if you don't already have it.
 cp -n .env.example .env
 ```
 
+On Windows PowerShell, use `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`. Windows builds also need the MSVC linker from the Visual Studio C++ Build Tools: `winget install Microsoft.VisualStudio.2022.BuildTools` with the "Desktop development with C++" workload.
+
 In VS Code, open `.env` and fill in the keys you want to use. NyayaBrief reads the file on startup. Exported environment variables take precedence. [Get a Gemini API key](https://aistudio.google.com/apikey)
 
 | Setting | What it does |
 | --- | --- |
 | `GEMINI_API_KEY` | Uses Gemini first for briefs and answers. Leave blank to use OpenAI directly if configured. |
 | `GEMINI_MODEL` | Overrides the Gemini default, `gemini-3.8-flash`. |
+| `GEMINI_FALLBACK_MODEL` | Gemini model to use when the main one stays overloaded (HTTP 429/500/503) after three retries at 2, 5 and 10 seconds. Defaults to `gemini-3.5-flash`. Set it to the same value as `GEMINI_MODEL` to disable. |
 | `OPENAI_API_KEY` | Enables OpenAI when Gemini is unavailable, rate-limited, or returns an incomplete or invalid response after retries. |
 | `OPENAI_MODEL` | Overrides the OpenAI default, `gpt-6-luna`. Choose a model that supports Structured Outputs in the Responses API. |
 
