@@ -211,10 +211,13 @@ impl AnswerResponse {
 
     pub(crate) fn check(judgment: &Judgment, draft: DraftAnswer, passages: Vec<Passage>) -> Self {
         let mut result = Self::withhold(passages);
-        if !draft.answered || draft.answer.trim().is_empty() {
+        if !draft.answered {
             return result;
         }
         let answer = strip_placeholders(&draft.answer);
+        if answer.is_empty() {
+            return result;
+        }
         let checked = judgment.verifier.check(&judgment.pages, &answer);
         result.invented = checked.invented;
         // An answer is a claim about the judgment, so a near-miss citation withholds it too.
@@ -248,7 +251,7 @@ impl AnswerResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_placeholders;
+    use super::*;
 
     #[test]
     fn strips_ledger_id_placeholders_but_keeps_bracketed_years() {
@@ -256,5 +259,17 @@ mod tests {
             strip_placeholders("Under Section 23 of the Act [7] and [2019] 5 SCR 391 [10, 11], the appeal lies [3]."),
             "Under Section 23 of the Act and [2019] 5 SCR 391, the appeal lies."
         );
+    }
+
+    #[test]
+    fn withholds_an_answer_that_only_contains_placeholders() {
+        let judgment = Judgment::new(vec!["The court dismissed the appeal.".to_owned()]);
+        let passages = judgment.evidence.rank("appeal", 6);
+        let draft = DraftAnswer {
+            answered: true,
+            answer: "[7] [8, 9]".to_owned(),
+            passage_ids: vec![passages[0].id],
+        };
+        assert!(AnswerResponse::check(&judgment, draft, passages).withheld);
     }
 }

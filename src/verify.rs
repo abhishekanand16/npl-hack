@@ -187,18 +187,13 @@ impl Verifier {
         if let Some(legal) = &hit.legal {
             return self.legal_reference_matches(pages, hit.kind, legal);
         }
-        let normalized = normalize(hit.raw);
-        let found = |needle: &str| self.page_index.iter().any(|page| contains_normalized(&page.normalized, needle));
-        if found(&normalized) {
-            return true;
-        }
-        // An Act name in generated prose may carry a sentence opener the patterns did not
-        // trim ("Both the Consumer Protection Act, 1986"); accept it if a shorter tail matches.
+        // Named Acts are extracted on every page. Use the exact ledger key checked
+        // by the caller so a longer Act title cannot verify a shorter one.
         if hit.kind == CitationKind::Act {
-            let words: Vec<&str> = normalized.split(' ').collect();
-            return (1..words.len().saturating_sub(2)).any(|start| found(&words[start..].join(" ")));
+            return false;
         }
-        false
+        let normalized = normalize(hit.raw);
+        self.page_index.iter().any(|page| contains_normalized(&page.normalized, &normalized))
     }
 
     fn legal_reference_matches(&self, pages: &[String], kind: CitationKind, legal: &LegalReference) -> bool {
@@ -334,5 +329,18 @@ mod tests {
         assert_eq!(similarity("2020 2 scc 265", "2020 2 scc 256"), 1.0 - 1.0 / 14.0);
         assert_eq!(similarity("2022 insc 573", "2022 insc 537"), 1.0 - 1.0 / 13.0);
         assert!(similarity("kesavananda bharati v state of kerala", "maneka gandhi v union of india") < 0.5);
+    }
+
+    #[test]
+    fn never_verifies_an_act_using_only_a_suffix_of_its_title() {
+        for (source, query) in [
+            ("Consumer Protection Act, 1986", "Digital Consumer Protection Act, 1986"),
+            ("Digital Consumer Protection Act, 1986", "Consumer Protection Act, 1986"),
+        ] {
+            let pages = vec![format!("The {source} governs this appeal.")];
+            let checked = verifier(&pages).check(&pages, query);
+            assert!(checked.verified.is_empty());
+            assert_eq!(checked.invented[0].raw, query);
+        }
     }
 }
