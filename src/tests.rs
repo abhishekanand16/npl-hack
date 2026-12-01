@@ -1,5 +1,5 @@
 use super::*;
-use crate::{gemini::Gemini, openai::OpenAi};
+use crate::openai::OpenAi;
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,59 +9,6 @@ async fn serve(app: Router) -> String {
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{address}")
-}
-
-fn model_envelope(text: &str) -> Json<Value> {
-    Json(json!({"candidates": [{"content": {"parts": [
-        {"text": "internal thought", "thought": true}, {"text": text}
-    ]}, "finishReason": "STOP"}]}))
-}
-
-async fn mock_gemini(
-    State(requests): State<Arc<AtomicUsize>>,
-    headers: HeaderMap,
-    Json(request): Json<Value>,
-) -> Response {
-    assert_eq!(headers["x-goog-api-key"], "test-key");
-    let generation = &request["generationConfig"];
-    assert_eq!(generation["responseMimeType"], "application/json");
-    assert!(generation.get("temperature").is_none());
-    let context: Value = serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
-    let count = requests.fetch_add(1, Ordering::SeqCst);
-    if count == 0 {
-        assert_eq!(generation["thinkingConfig"]["thinkingLevel"], "LOW");
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "thinking_level is not supported"}}))).into_response();
-    }
-    if count == 1 {
-        assert!(generation.get("thinkingConfig").is_none());
-        return model_envelope("{").into_response();
-    }
-    if context.get("question").is_some() {
-        assert!(context.get("judgment").is_none());
-        assert!(context.get("source_citations").is_none());
-        let id = context["passages"][0]["id"].as_u64().unwrap();
-        assert_eq!(context["passages"].as_array().unwrap().len(), 6);
-        let question = context["question"].as_str().unwrap();
-        let draft = if question.contains("mayor") {
-            json!({"answered": false, "answer": "", "passage_ids": []})
-        } else if question.contains("citation") {
-            json!({"answered": true, "answer": "AIR 1999 SC 99999 controls.", "passage_ids": [id]})
-        } else {
-            json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [id]})
-        };
-        return model_envelope(&draft.to_string()).into_response();
-    }
-    assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
-    assert!(context["source_citations"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
-    let hindi = request["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains("Devanagari");
-    let fact = if hindi { "अदालत ने (2017) 8 SCC 746 का उल्लेख किया।" } else { "The school received unsigned notice. (2017) 8 SCC 746 was discussed." };
-    let draft = json!({
-        "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA", "date": "12 March 2025", "bench": "Justice Unknown",
-        "facts": [{"text": fact, "citation_ids": [99_999]}],
-        "issues": [], "arguments": [{"side": "respondent", "text": "AIR 1999 SC 99999 controls.", "citation_ids": [1]}],
-        "decision": [{"text": "The permit suspension is set aside.", "citation_ids": []}], "reasoning": []
-    });
-    model_envelope(&draft.to_string()).into_response()
 }
 
 async fn upload_example(client: &reqwest::Client, app: &str) -> String {
@@ -83,15 +30,15 @@ async fn upload_text(client: &reqwest::Client, app: &str, contents: &str) -> Str
 #[tokio::test]
 async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     let requests = Arc::new(AtomicUsize::new(0));
-    let model = serve(Router::new().route("/gemini", post(mock_gemini)).with_state(Arc::clone(&requests))).await;
-    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
+    let model = serve(Router::new().route("/openai", post(mock_openai)).with_state(Arc::clone(&requests))).await;
+    let models = Models::with_test_provider(Some(OpenAi::with_test_endpoint(format!("{model}/openai"))));
     let app = serve(router(AppState::new(models))).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let judgment = upload_example(&client, &app).await;
     assert_eq!(requests.load(Ordering::SeqCst), 0);
 
-    for language in ["en", "hi"] {
-        let brief: Value = client.post(format!("{judgment}/summarise?lang={language}")).send().await.unwrap()
+    for (language, legacy) in [("en", "&model=auto"), ("hi", "")] {
+        let brief: Value = client.post(format!("{judgment}/summarise?lang={language}{legacy}")).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(brief["bench"], "");
         assert_eq!(brief["case_title"], "River School v. District Board");
@@ -108,7 +55,9 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
             assert!(fact["text"].as_str().unwrap().contains("अदालत"));
         }
     }
-    assert_eq!(requests.load(Ordering::SeqCst), 4);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let removed = client.post(format!("{judgment}/summarise?model=gemini")).send().await.unwrap();
+    assert_eq!(removed.status(), StatusCode::BAD_REQUEST);
 
     for (question, withheld, invented) in [
         ("What did the bridge inspection find?", false, 0),
@@ -124,7 +73,12 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     }
 }
 
-async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Value> {
+async fn mock_openai(
+    State(requests): State<Arc<AtomicUsize>>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Json<Value> {
+    requests.fetch_add(1, Ordering::SeqCst);
     assert_eq!(headers["authorization"], "Bearer test-openai-key");
     assert_eq!(request["model"], "gpt-6-luna");
     assert_eq!(request["store"], false);
@@ -136,24 +90,50 @@ async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Val
     assert_eq!(format["schema"]["additionalProperties"], false);
     let input: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
 
-    let draft = if format["name"] == "judgment_brief" {
-        assert_eq!(request["max_output_tokens"], 8_192);
-        assert!(input["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
-        let argument = &format["schema"]["properties"]["arguments"]["items"];
-        assert_eq!(argument["additionalProperties"], false);
-        assert_eq!(argument["properties"]["citation_ids"]["items"]["type"], "integer");
-        json!({
-            "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA",
-            "date": "12 March 2025", "bench": "Justice Unknown",
-            "facts": [{"text": "(2017) 8 SCC 746 was discussed.", "citation_ids": [99_999]}],
-            "issues": [], "arguments": [], "decision": [], "reasoning": []
-        })
-    } else {
-        assert_eq!(format["name"], "judgment_answer");
-        assert_eq!(request["max_output_tokens"], 2_048);
-        assert!(input.get("judgment").is_none());
-        assert_eq!(input["passages"].as_array().unwrap().len(), 6);
-        json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [input["passages"][0]["id"]]})
+    let draft = match format["name"].as_str() {
+        Some("judgment_brief") => {
+            assert_eq!(request["max_output_tokens"], 8_192);
+            assert!(input["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
+            assert!(input["source_citations"].as_array().unwrap().iter().any(|cite| cite["text"] == "(2017) 8 SCC 746"));
+            let argument = &format["schema"]["properties"]["arguments"]["items"];
+            assert_eq!(argument["additionalProperties"], false);
+            assert_eq!(argument["properties"]["citation_ids"]["items"]["type"], "integer");
+            let hindi = request["instructions"].as_str().unwrap().contains("Devanagari");
+            let fact = if hindi { "अदालत ने (2017) 8 SCC 746 का उल्लेख किया।" } else { "The school received unsigned notice. (2017) 8 SCC 746 was discussed." };
+            json!({
+                "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA",
+                "date": "12 March 2025", "bench": "Justice Unknown",
+                "facts": [{"text": fact, "citation_ids": [99_999]}],
+                "issues": [], "arguments": [{"side": "respondent", "text": "AIR 1999 SC 99999 controls.", "citation_ids": [1]}],
+                "decision": [{"text": "The permit suspension is set aside.", "citation_ids": []}], "reasoning": []
+            })
+        }
+        Some("judgment_answer") => {
+            assert_eq!(request["max_output_tokens"], 2_048);
+            assert!(input.get("judgment").is_none());
+            assert_eq!(input["passages"].as_array().unwrap().len(), 6);
+            let id = &input["passages"][0]["id"];
+            let question = input["question"].as_str().unwrap();
+            if question.contains("mayor") {
+                json!({"answered": false, "answer": "", "passage_ids": []})
+            } else if question.contains("citation") {
+                json!({"answered": true, "answer": "AIR 1999 SC 99999 controls.", "passage_ids": [id]})
+            } else {
+                json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [id]})
+            }
+        }
+        Some("judgment_citations") => {
+            assert!(input["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
+            assert!(input["already_found"].as_array().unwrap().iter().any(|cite| cite["text"] == "(2017) 8 SCC 746"));
+            assert_eq!(format["schema"]["properties"]["citations"]["items"]["additionalProperties"], false);
+            json!({"citations": [
+                {"text": "bridge inspection record", "page": 2},
+                {"text": "Rule 14(3) of the Motor Vehicle Permit Rules, 1989", "page": 2},
+                {"text": "Tara Sen v. Town Board", "page": 2},
+                {"text": "Kesavananda Bharati v. State of Kerala", "page": 1}
+            ]})
+        }
+        other => panic!("Unexpected output schema {other:?}"),
     };
     Json(json!({
         "status": "completed",
@@ -166,58 +146,22 @@ async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Val
 }
 
 #[tokio::test]
-async fn openai_handles_selected_requests_without_automatic_switching() {
-    let gemini_requests = Arc::new(AtomicUsize::new(0));
-    let requests = Arc::clone(&gemini_requests);
-    let rate_limited = move || {
-        let requests = Arc::clone(&requests);
-        async move {
-            requests.fetch_add(1, Ordering::SeqCst);
-            StatusCode::TOO_MANY_REQUESTS
-        }
-    };
-    let providers = serve(Router::new().route("/gemini", post(rate_limited)).route("/openai", post(mock_openai))).await;
-    let gemini = Gemini::with_test_endpoint(format!("{providers}/gemini"));
-    let openai = OpenAi::with_test_endpoint(format!("{providers}/openai"));
+async fn homepage_has_no_model_picker_and_upload_works_without_an_api_key() {
+    let app = serve(router(AppState::new(Models::with_test_provider(None)))).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-
-    let question = "What did the bridge inspection find?";
-    for primary in [Some(gemini), None] {
-        let has_gemini = primary.is_some();
-        let models = Models::with_test_providers(primary, Some(openai.clone()));
-        let app = serve(router(AppState::new(models))).await;
-        let judgment = upload_example(&client, &app).await;
-
-        if has_gemini {
-            let failed_brief = client.post(format!("{judgment}/summarise?model=gemini"))
-                .send().await.unwrap();
-            assert_eq!(failed_brief.status(), StatusCode::BAD_GATEWAY);
-            let failed_answer = client.post(format!("{judgment}/ask"))
-                .json(&json!({ "question": question })).send().await.unwrap();
-            assert_eq!(failed_answer.status(), StatusCode::BAD_GATEWAY);
-        }
-
-        let model = if has_gemini { "openai" } else { "auto" };
-        let brief: Value = client.post(format!("{judgment}/summarise?model={model}")).send().await.unwrap()
-            .error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(brief["case_title"], "River School v. District Board");
-        assert_eq!(brief["bench"], "");
-        assert_eq!(brief["facts"][0]["verified"][0]["raw"], "(2017) 8 SCC 746");
-        assert_eq!(brief["stats"]["used_in_brief"], 1);
-
-        let answer: Value = client.post(format!("{judgment}/ask"))
-            .json(&json!({"question": question, "model": model})).send().await.unwrap()
-            .error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(answer["withheld"], false);
-        assert_eq!(answer["answer"], "The inspection found loose bolts.");
-    }
-    // Two requests (brief, answer), each tried once plus three transient retries.
-    assert_eq!(gemini_requests.load(Ordering::SeqCst), 8);
+    let page = client.get(&app).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    assert!(!page.contains("model-select"));
+    assert!(page.contains("data-language"));
+    let judgment = upload_example(&client, &app).await;
+    let response = client.post(format!("{judgment}/summarise")).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error: Value = response.json().await.unwrap();
+    assert!(error["error"].as_str().unwrap().contains("OPENAI_API_KEY"));
 }
 
 #[tokio::test]
 async fn check_endpoint_sorts_citations_into_verified_review_and_invented_without_a_model() {
-    let app = serve(router(AppState::new(Models::with_test_providers(None, None)))).await;
+    let app = serve(router(AppState::new(Models::with_test_provider(None)))).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let judgment = upload_example(&client, &app).await;
     let text = "Tara Sen v. Town Board, (2017) 8 SCC 746; AIR 2014 SC 2765; Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225.";
@@ -234,23 +178,10 @@ async fn check_endpoint_sorts_citations_into_verified_review_and_invented_withou
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
 }
 
-async fn mock_suggestions(Json(request): Json<Value>) -> Json<Value> {
-    let context: Value = serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
-    assert!(context["already_found"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
-    let draft = json!({"citations": [
-        {"text": "bridge inspection record", "page": 2},
-        {"text": "Rule 14(3) of the Motor Vehicle Permit Rules, 1989", "page": 2},
-        {"text": "Tara Sen v. Town Board", "page": 2},
-        {"text": "Kesavananda Bharati v. State of Kerala", "page": 1}
-    ]});
-    model_envelope(&draft.to_string())
-}
-
 #[tokio::test]
 async fn suggested_citations_are_kept_only_when_found_in_the_judgment() {
-    let model = serve(Router::new().route("/gemini", post(mock_suggestions))).await;
-    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
+    let model = serve(Router::new().route("/openai", post(mock_openai)).with_state(Arc::new(AtomicUsize::new(0)))).await;
+    let models = Models::with_test_provider(Some(OpenAi::with_test_endpoint(format!("{model}/openai"))));
     let app = serve(router(AppState::new(models))).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let contents = include_str!("../fixtures/mini_judgment.txt").replace(

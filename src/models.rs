@@ -1,7 +1,6 @@
 use crate::{
     brief::{DraftAnswer, DraftBrief, Language},
     citations::Citation,
-    gemini::Gemini,
     openai::OpenAi,
     retrieve::Passage,
     session::Judgment,
@@ -22,29 +21,15 @@ const QUESTION_INSTRUCTION: &str = "Answer the user's question only from the sup
 
 #[derive(Clone)]
 pub(crate) struct Models {
-    gemini: Option<Gemini>,
     openai: Option<OpenAi>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ModelChoice {
-    #[default]
-    Auto,
-    Gemini,
-    OpenAi,
 }
 
 #[derive(Serialize)]
 pub(crate) struct ModelOptions<'a> {
-    gemini: Option<&'a str>,
     openai: Option<&'a str>,
 }
 
-enum Generation<'a> {
-    Gemini(&'a Gemini),
-    OpenAi(&'a OpenAi),
-}
+struct Generation<'a>(&'a OpenAi);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Output {
@@ -70,7 +55,7 @@ const CITATION_INSTRUCTION: &str = "List the legal citations in this Indian judg
 
 #[derive(Debug)]
 pub(crate) enum ModelError {
-    NotConfigured(ModelChoice),
+    NotConfigured,
     RateLimited,
     Unavailable,
     InvalidResponse,
@@ -158,19 +143,19 @@ fn citations_in_window<'a>(citations: &'a [Citation], pages: &[PageSlice<'_>]) -
 
 fn brief_schema() -> Value {
     let bullet = json!({
-        "type": "OBJECT",
-        "properties": {"text": {"type": "STRING"}, "citation_ids": {"type": "ARRAY", "items": {"type": "INTEGER"}}},
+        "type": "object", "additionalProperties": false,
+        "properties": {"text": {"type": "string"}, "citation_ids": {"type": "array", "items": {"type": "integer"}}},
         "required": ["text", "citation_ids"]
     });
     let mut argument = bullet.clone();
-    argument["properties"]["side"] = json!({"type": "STRING", "enum": ["petitioner", "respondent"]});
+    argument["properties"]["side"] = json!({"type": "string", "enum": ["petitioner", "respondent"]});
     argument["required"] = json!(["side", "text", "citation_ids"]);
-    let bullets = json!({"type": "ARRAY", "items": bullet});
+    let bullets = json!({"type": "array", "items": bullet});
     json!({
-        "type": "OBJECT",
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "case_title": {"type": "STRING"}, "court": {"type": "STRING"}, "date": {"type": "STRING"}, "bench": {"type": "STRING"},
-            "facts": bullets, "issues": bullets, "arguments": {"type": "ARRAY", "items": argument}, "decision": bullets, "reasoning": bullets
+            "case_title": {"type": "string"}, "court": {"type": "string"}, "date": {"type": "string"}, "bench": {"type": "string"},
+            "facts": bullets, "issues": bullets, "arguments": {"type": "array", "items": argument}, "decision": bullets, "reasoning": bullets
         },
         "required": ["case_title", "court", "date", "bench", "facts", "issues", "arguments", "decision", "reasoning"]
     })
@@ -178,11 +163,11 @@ fn brief_schema() -> Value {
 
 fn citations_schema() -> Value {
     json!({
-        "type": "OBJECT",
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "citations": {"type": "ARRAY", "items": {
-                "type": "OBJECT",
-                "properties": {"text": {"type": "STRING"}, "page": {"type": "INTEGER"}},
+            "citations": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false,
+                "properties": {"text": {"type": "string"}, "page": {"type": "integer"}},
                 "required": ["text", "page"]
             }}
         },
@@ -192,10 +177,10 @@ fn citations_schema() -> Value {
 
 fn answer_schema() -> Value {
     json!({
-        "type": "OBJECT",
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "answered": {"type": "BOOLEAN"}, "answer": {"type": "STRING"},
-            "passage_ids": {"type": "ARRAY", "items": {"type": "INTEGER"}}
+            "answered": {"type": "boolean"}, "answer": {"type": "string"},
+            "passage_ids": {"type": "array", "items": {"type": "integer"}}
         },
         "required": ["answered", "answer", "passage_ids"]
     })
@@ -229,14 +214,7 @@ impl Generation<'_> {
             Output::Answer => answer_schema(),
             Output::Citations => citations_schema(),
         };
-        match self {
-            Self::Gemini(gemini) => {
-                gemini.generate(instruction, &input, output, &schema, max_tokens).await
-            }
-            Self::OpenAi(openai) => {
-                openai.generate(instruction, &input, output, schema, max_tokens).await
-            }
-        }
+        self.0.generate(instruction, &input, output, schema, max_tokens).await
     }
 }
 
@@ -257,41 +235,31 @@ impl Models {
             .redirect(Policy::none())
             .build()?;
         Ok(Self {
-            gemini: Gemini::new(client.clone(), setting("GEMINI_API_KEY"), setting("GEMINI_MODEL")),
             openai: OpenAi::new(client, setting("OPENAI_API_KEY"), setting("OPENAI_MODEL")),
         })
     }
 
     pub(crate) fn options(&self) -> ModelOptions<'_> {
         ModelOptions {
-            gemini: self.gemini.as_ref().map(Gemini::model),
             openai: self.openai.as_ref().map(OpenAi::model),
         }
     }
 
-    fn generation(&self, choice: ModelChoice) -> Result<Generation<'_>, ModelError> {
-        let gemini = self.gemini.as_ref().map(Generation::Gemini);
-        let openai = self.openai.as_ref().map(Generation::OpenAi);
-        match choice {
-            ModelChoice::Auto => gemini.or(openai),
-            ModelChoice::Gemini => gemini,
-            ModelChoice::OpenAi => openai,
-        }
-        .ok_or(ModelError::NotConfigured(choice))
+    fn generation(&self) -> Result<Generation<'_>, ModelError> {
+        self.openai.as_ref().map(Generation).ok_or(ModelError::NotConfigured)
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_providers(gemini: Option<Gemini>, openai: Option<OpenAi>) -> Self {
-        Self { gemini, openai }
+    pub(crate) fn with_test_provider(openai: Option<OpenAi>) -> Self {
+        Self { openai }
     }
 
     pub(crate) async fn summarise(
         &self,
         judgment: &Judgment,
         language: Language,
-        choice: ModelChoice,
     ) -> Result<DraftBrief, ModelError> {
-        let generation = self.generation(choice)?;
+        let generation = self.generation()?;
         let instruction = format!("{SUMMARY_INSTRUCTION} {}", language.instruction());
         let page_markers: usize = (1..=judgment.pages.len()).map(|page| format!("[[PAGE {page}]]\n\n\n").len()).sum();
         if judgment.char_count + page_markers <= LARGE_DOCUMENT_CHARS {
@@ -331,19 +299,17 @@ impl Models {
         &self,
         question: &str,
         passages: &[Passage],
-        choice: ModelChoice,
     ) -> Result<DraftAnswer, ModelError> {
         let passages: Vec<_> = passages.iter().map(|passage| json!({"id": passage.id, "page": passage.page, "text": passage.text})).collect();
-        self.generation(choice)?.generate(QUESTION_INSTRUCTION, json!({"question": question, "passages": passages}), Output::Answer, 4_096).await
+        self.generation()?.generate(QUESTION_INSTRUCTION, json!({"question": question, "passages": passages}), Output::Answer, 4_096).await
     }
 
     /// Asks the model for citations the ledger missed, one call per window of the judgment.
     pub(crate) async fn suggest_citations(
         &self,
         judgment: &Judgment,
-        choice: ModelChoice,
     ) -> Result<Vec<SuggestedCitation>, ModelError> {
-        let generation = self.generation(choice)?;
+        let generation = self.generation()?;
         let page_markers: usize = (1..=judgment.pages.len()).map(|page| format!("[[PAGE {page}]]\n\n\n").len()).sum();
         let windows = if judgment.char_count + page_markers <= LARGE_DOCUMENT_CHARS {
             vec![full_pages(&judgment.pages).collect()]
@@ -368,24 +334,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_model_choice_only_enables_the_selected_provider() {
-        let gemini = Gemini::with_test_endpoint("http://localhost/gemini".to_owned());
+    fn reports_openai_configuration_without_exposing_credentials() {
         let openai = OpenAi::with_test_endpoint("http://localhost/openai".to_owned());
-        let models = Models::with_test_providers(Some(gemini), Some(openai.clone()));
-        assert_eq!(serde_json::to_value(models.options()).unwrap(), json!({
-            "gemini": "gemini-3.8-flash", "openai": "gpt-6-luna"
-        }));
-
-        assert!(matches!(models.generation(ModelChoice::default()), Ok(Generation::Gemini(_))));
-        assert!(matches!(models.generation(ModelChoice::Gemini), Ok(Generation::Gemini(_))));
-        assert!(matches!(models.generation(ModelChoice::OpenAi), Ok(Generation::OpenAi(_))));
-
-        let openai_only = Models::with_test_providers(None, Some(openai));
-        assert!(matches!(openai_only.generation(ModelChoice::default()), Ok(Generation::OpenAi(_))));
-        assert!(matches!(
-            openai_only.generation(ModelChoice::Gemini),
-            Err(ModelError::NotConfigured(ModelChoice::Gemini))
-        ));
+        let models = Models::with_test_provider(Some(openai));
+        assert_eq!(serde_json::to_value(models.options()).unwrap(), json!({"openai": "gpt-6-luna"}));
+        assert!(matches!(Models::with_test_provider(None).generation(), Err(ModelError::NotConfigured)));
     }
 
     #[test]
@@ -395,7 +348,6 @@ mod tests {
         assert_eq!(file_setting("OPENAI_API_KEY", example), Some(""));
         assert_eq!(file_setting("OPENAI_API_KEY", &edited), Some("test-key"));
         assert_eq!(file_setting("OPENAI_MODEL", &edited), Some("gpt-6-luna"));
-        assert_eq!(file_setting("GEMINI_MODEL", &edited), None);
     }
 
     #[test]
