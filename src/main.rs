@@ -1,5 +1,6 @@
 mod brief;
 mod citations;
+mod eval;
 mod clean;
 mod extract;
 mod gemini;
@@ -288,6 +289,10 @@ fn router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some("eval") {
+        return eval::run(&arguments[1..]);
+    }
     let models = Models::from_env()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     println!("NyayaBrief is listening on http://{}", listener.local_addr()?);

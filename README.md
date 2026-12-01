@@ -39,6 +39,23 @@ The tests use a synthetic judgment and local mocks for Gemini and OpenAI.
 cargo test
 ```
 
+## Evaluation
+
+On Supreme Court judgments that were not used to build it ([full report](docs/evaluation/r6-evaluation.md)):
+
+| Measure | Result |
+| --- | --- |
+| Precedents in the editors' "Case Law Reference" tables also found in the judgment body | 99.7% (313/314) and 94.7% (36/38) on two held-out sets |
+| Ledger precision, 60 random entries labelled by hand | 83.3% strict, 88.3% with boundary errors counted correct; both error causes since fixed |
+| Planted citations sorted correctly (real → verified, typo → needs review, fabricated, uncited landmark case, wrong section or Act year → invented) | 99.1% (339) and 98.0% (151) |
+| Invented citations in 3 model-written briefs | 0 genuine, 1 false alarm (since fixed) |
+
+Run the offline evaluation (no model calls) on any folder of judgment PDFs:
+
+```sh
+cargo run --release -- eval path/to/pdfs report.json
+```
+
 ## Demo with a public judgment
 
 1. Use a text-based Supreme Court judgment. A document with 15–40 pages is a practical demo size. Try the 18-page judgment `2025 INSC 1086`. [Download the judgment](https://api.sci.gov.in/supremecourt/2025/12633/12633_2025_4_1501_64074_Judgement_09-Sep-2025.pdf)
