@@ -53,7 +53,7 @@ pub(crate) fn extract_pages(name: &str, content: &[u8]) -> Result<Vec<String>, E
             if non_whitespace < 500 {
                 return Err(ExtractError::ScannedPdf);
             }
-            Ok(pages)
+            Ok(crate::clean::clean_pages(pages))
         }
         Some("txt") => {
             let text = std::str::from_utf8(content).map_err(|_| ExtractError::InvalidText)?;
