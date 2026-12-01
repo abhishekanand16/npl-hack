@@ -41,14 +41,16 @@ cargo test
 
 ## Evaluation
 
-On Supreme Court judgments that were not used to build it ([full report](docs/evaluation/r6-evaluation.md)):
+On Supreme Court judgments that were not used to build it ([R6 report](docs/evaluation/r6-evaluation.md), [R8 update](docs/evaluation/r8-coverage-and-summary-check.md)):
 
 | Measure | Result |
 | --- | --- |
-| Precedents in the editors' "Case Law Reference" tables also found in the judgment body | 99.7% (313/314) and 94.7% (36/38) on two held-out sets |
+| Precedents in the editors' "Case Law Reference" tables also found in the judgment body | 99.7% (set A); 94.7% on the untouched set B, 100% after the fixes it prompted |
+| Table citations whose format the ledger reads (Indian, English, Commonwealth, US, High Court and journal reports) | 98.0% (set A), 100% (set B) |
 | Ledger precision, 60 random entries labelled by hand | 83.3% strict, 88.3% with boundary errors counted correct; both error causes since fixed |
 | Planted citations sorted correctly (real → verified, typo → needs review, fabricated, uncited landmark case, wrong section or Act year → invented) | 99.1% (339) and 98.0% (151) |
-| Invented citations in 3 model-written briefs | 0 genuine, 1 false alarm (since fixed) |
+| Brief decisions matching the final order and headnote, 5 judgments checked by hand | 5 of 5 |
+| Invented citations in those model-written briefs | 0 genuine, 1 false alarm (since fixed) |
 
 Run the offline evaluation (no model calls) on any folder of judgment PDFs:
 
