@@ -98,18 +98,17 @@ async function loadModelOptions() {
   try {
     const models = await api("/api/models", { cache: "no-store" });
     for (const option of modelSelect.options) {
-      if (option.value === "auto") continue;
+      if (!option.value) continue;
       const model = models[option.value];
       option.disabled = !model;
       option.textContent += model ? ` · ${model}` : " · API key needed";
     }
-    if (models.gemini && models.openai) {
-      setStatus(modelHint, "Auto tries Gemini first, then OpenAI if needed.");
-    } else if (models.gemini || models.openai) {
-      setStatus(modelHint, `Auto uses ${models.gemini ? "Gemini" : "OpenAI"}.`);
-    } else {
-      setStatus(modelHint, "Add a Gemini or OpenAI key in .env to enable generation.");
+    const firstModel = [...modelSelect.options].find(option => !option.disabled);
+    if (firstModel) {
+      modelSelect.value = firstModel.value;
+      modelSelect.disabled = false;
     }
+    setStatus(modelHint, firstModel ? "" : "Add a Gemini or OpenAI key in .env to enable generation.");
   } catch {
     setStatus(modelHint, "Model choices could not be loaded. Refresh to try again.", "error");
   }
@@ -262,7 +261,7 @@ async function loadBrief(language = state.language) {
   state.summary?.abort();
   state.summary = null;
   retryBrief.hidden = true;
-  const model = modelSelect.value;
+  const model = modelSelect.value || "auto";
   const cacheKey = `${model}:${language}`;
   const cached = state.briefs.get(cacheKey);
   if (cached) {
@@ -421,7 +420,7 @@ questionForm.addEventListener("submit", async event => {
   try {
     const result = await api(`/api/judgments/${state.judgment.id}/ask`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ question, model: modelSelect.value }), signal: controller.signal,
+      body: JSON.stringify({ question, model: modelSelect.value || "auto" }), signal: controller.signal,
     });
     if (state.question !== controller) return;
     setStatus(questionStatus, "");
@@ -443,7 +442,7 @@ function renderSuggestions(report) {
     const row = node("li", "ledger-item ai-found");
     const meta = node("div", "ledger-meta");
     meta.append(
-      node("span", "ledger-pages", `AI-found · verified in text · p. ${citation.page}`),
+      node("span", "ledger-pages", `AI-found · matched in text · p. ${citation.page}`),
       kanoonLink("Kanoon ↗", citation.kanoon_url, "ledger-link", citation.raw),
     );
     const evidence = node("details", "evidence");
@@ -456,7 +455,7 @@ function renderSuggestions(report) {
   ledgerMessage.hidden = !ledgerList.hidden;
   const parts = [`${report.found.length} new citation${report.found.length === 1 ? "" : "s"} added`];
   if (report.duplicates) parts.push(`${report.duplicates} already in the ledger`);
-  parts.push(`${report.rejected.length} rejected as not in the judgment`);
+  parts.push(`${report.rejected.length} rejected`);
   setStatus(suggestStatus, `${parts.join(" · ")}.`);
   rejectedList.replaceChildren(...report.rejected.map(text => node("li", "", text)));
   rejectedSummary.textContent = `Rejected AI suggestions (${report.rejected.length})`;
@@ -470,7 +469,8 @@ suggestButton.addEventListener("click", async () => {
   suggestButton.disabled = true;
   setStatus(suggestStatus, "Asking the AI for missed citations and checking each against the text…", "busy");
   try {
-    const report = await api(`/api/judgments/${state.judgment.id}/suggest?model=${encodeURIComponent(modelSelect.value)}`, {
+    const model = modelSelect.value || "auto";
+    const report = await api(`/api/judgments/${state.judgment.id}/suggest?model=${model}`, {
       method: "POST", signal: controller.signal,
     });
     if (state.suggest !== controller) return;
