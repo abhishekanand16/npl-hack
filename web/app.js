@@ -29,7 +29,7 @@ const decoder = new TextDecoder();
 const numbers = new Intl.NumberFormat();
 const kindLabels = {
   reporter: "Reporter", neutral: "Neutral citation", manu: "MANU identifier",
-  party: "Case name", statute: "Statute", article: "Constitution", court_rule: "Court rule",
+  party: "Case name", statute: "Statute", act: "Act", article: "Constitution", court_rule: "Court rule",
   case_number: "Case number",
 };
 const labels = {
