@@ -361,12 +361,22 @@ fn act_key(name: &str) -> String {
 /// "Section 23 of the Act 1986" or "Section 58 of the 2019 Act" to the full Act.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Aliases {
-    /// Normalised short form (without a leading "the") -> law key.
-    names: HashMap<String, String>,
+    /// Normalised short form (without a leading "the") -> unambiguous law key.
+    names: HashMap<String, Option<String>>,
     /// Year -> the only Act named with that year, or None when two Acts share it.
     years: HashMap<String, Option<String>>,
     /// Matches a numbered section followed by one of this document's short forms.
     pattern: Option<Regex>,
+}
+
+fn record_alias(aliases: &mut HashMap<String, Option<String>>, label: String, law: String) {
+    aliases.entry(label)
+        .and_modify(|existing| {
+            if existing.as_deref() != Some(law.as_str()) {
+                *existing = None;
+            }
+        })
+        .or_insert(Some(law));
 }
 
 impl Aliases {
@@ -375,15 +385,7 @@ impl Aliases {
         for text in pages {
             for capture in NAMED_ACT.captures_iter(text) {
                 let key = act_key(capture.get(0).unwrap().as_str());
-                aliases
-                    .years
-                    .entry(capture["act_year"].to_owned())
-                    .and_modify(|existing| {
-                        if existing.as_deref() != Some(key.as_str()) {
-                            *existing = None;
-                        }
-                    })
-                    .or_insert_with(|| Some(key.clone()));
+                record_alias(&mut aliases.years, capture["act_year"].to_owned(), key);
             }
             for capture in DEFINITION.captures_iter(text) {
                 let act = match capture.name("act_year") {
@@ -392,7 +394,7 @@ impl Aliases {
                 };
                 let alias = normalize(strip_the(&capture["alias"]));
                 if !alias.is_empty() {
-                    aliases.names.insert(alias, act_key(&act));
+                    record_alias(&mut aliases.names, alias, act_key(&act));
                 }
             }
         }
@@ -418,7 +420,7 @@ impl Aliases {
         let reference = strip_the(reference);
         let reference = reference.strip_prefix("said ").unwrap_or(reference);
         if let Some(key) = self.names.get(&normalize(reference)) {
-            return Some(key.clone());
+            return key.clone();
         }
         let capture = YEAR_REFERENCE.captures(reference.trim())?;
         let year = capture.name("y1").or_else(|| capture.name("y2"))?.as_str();
@@ -614,6 +616,19 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_a_short_form_unresolved_when_multiple_acts_define_it() {
+        let pages = [
+            "Consumer Protection Act, 1986 (for short, ‘the Act’).",
+            "Chit Funds Act, 1982 (for short, ‘the Act’).",
+            "The appeal invokes Section 23 of the Act.",
+        ];
+        let aliases = Aliases::from_pages(&pages);
+        assert_eq!(aliases.resolve("the Act"), None);
+        assert_eq!(aliases.resolve("the Act 1986"), Some("consumer protection act 1986".to_owned()));
+        assert!(extract_ledger(&pages).iter().all(|citation| citation.kind != CitationKind::Statute));
+    }
 
     #[test]
     fn fixture_has_expected_citations_and_page_offsets() {
