@@ -570,7 +570,7 @@ pub(crate) fn hits<'a>(text: &'a str, source_page: Option<usize>, aliases: &Alia
 /// Up to `CONTEXT_CHARS` characters either side of a citation, cut at word boundaries.
 const CONTEXT_CHARS: usize = 160;
 
-fn context(text: &str, range: &Range<usize>) -> String {
+pub(crate) fn context(text: &str, range: &Range<usize>) -> String {
     let before = &text[..range.start];
     let start = before.char_indices().rev().nth(CONTEXT_CHARS).map_or(0, |(index, _)| {
         before[index..].find(char::is_whitespace).map_or(index, |space| index + space + 1)
