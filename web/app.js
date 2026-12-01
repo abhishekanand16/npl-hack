@@ -13,6 +13,12 @@ const sourceCount = document.querySelector("#source-count");
 const usedCount = document.querySelector("#used-count");
 const inventedCount = document.querySelector("#invented-count");
 const reviewCount = document.querySelector("#review-count");
+const suggestButton = document.querySelector("#suggest-button");
+const suggestHint = document.querySelector("#suggest-hint");
+const suggestStatus = document.querySelector("#suggest-status");
+const rejectedSuggestions = document.querySelector("#rejected-suggestions");
+const rejectedSummary = document.querySelector("#rejected-summary");
+const rejectedList = document.querySelector("#rejected-list");
 const checker = document.querySelector("#checker");
 const checkForm = document.querySelector("#check-form");
 const checkInput = document.querySelector("#check-input");
@@ -61,6 +67,8 @@ const state = {
   upload: null,
   summary: null,
   question: null,
+  suggest: null,
+  aiFound: 0,
 };
 
 function node(tag, className, text) {
@@ -121,7 +129,7 @@ function kanoonLink(text, url, className, citation = text) {
 
 function setCounts(stats) {
   metrics.hidden = !state.judgment;
-  sourceCount.textContent = state.judgment ? numbers.format(state.judgment.citations.length) : "—";
+  sourceCount.textContent = state.judgment ? numbers.format(state.judgment.citations.length + state.aiFound) : "—";
   usedCount.textContent = stats ? numbers.format(stats.used_in_brief) : "—";
   inventedCount.textContent = stats ? numbers.format(stats.invented) : "—";
   inventedCount.classList.toggle("has-invented", Boolean(stats?.invented));
@@ -324,6 +332,14 @@ async function uploadFile(file) {
   questionInput.value = "";
   checker.hidden = true;
   checkResults.hidden = true;
+  state.suggest?.abort();
+  state.suggest = null;
+  state.aiFound = 0;
+  suggestButton.hidden = true;
+  suggestButton.disabled = false;
+  suggestHint.hidden = true;
+  rejectedSuggestions.hidden = true;
+  setStatus(suggestStatus, "");
   checkInput.value = "";
   setStatus(checkStatus, "");
   setStatus(briefStatus, "Waiting for text extraction.");
@@ -343,6 +359,8 @@ async function uploadFile(file) {
     updateLanguages();
     questionSection.hidden = false;
     checker.hidden = false;
+    suggestButton.hidden = false;
+    suggestHint.hidden = false;
     void loadBrief();
   } catch (error) {
     if (state.upload !== controller || error.name === "AbortError") return;
@@ -416,6 +434,57 @@ questionForm.addEventListener("submit", async event => {
       state.question = null;
       askButton.disabled = false;
     }
+  }
+});
+
+function renderSuggestions(report) {
+  const rows = document.createDocumentFragment();
+  for (const citation of report.found) {
+    const row = node("li", "ledger-item ai-found");
+    const meta = node("div", "ledger-meta");
+    meta.append(
+      node("span", "ledger-pages", `AI-found · verified in text · p. ${citation.page}`),
+      kanoonLink("Kanoon ↗", citation.kanoon_url, "ledger-link", citation.raw),
+    );
+    const evidence = node("details", "evidence");
+    evidence.append(node("summary", "", `Source · p. ${citation.page}`), node("blockquote", "", citation.context));
+    row.append(node("p", "ledger-citation", citation.raw), meta, evidence);
+    rows.append(row);
+  }
+  ledgerList.append(rows);
+  ledgerList.hidden = ledgerList.children.length === 0;
+  ledgerMessage.hidden = !ledgerList.hidden;
+  const parts = [`${report.found.length} new citation${report.found.length === 1 ? "" : "s"} added`];
+  if (report.duplicates) parts.push(`${report.duplicates} already in the ledger`);
+  parts.push(`${report.rejected.length} rejected as not in the judgment`);
+  setStatus(suggestStatus, `${parts.join(" · ")}.`);
+  rejectedList.replaceChildren(...report.rejected.map(text => node("li", "", text)));
+  rejectedSummary.textContent = `Rejected AI suggestions (${report.rejected.length})`;
+  rejectedSuggestions.hidden = report.rejected.length === 0;
+}
+
+suggestButton.addEventListener("click", async () => {
+  if (!state.judgment || state.suggest) return;
+  const controller = new AbortController();
+  state.suggest = controller;
+  suggestButton.disabled = true;
+  setStatus(suggestStatus, "Asking the AI for missed citations and checking each against the text…", "busy");
+  try {
+    const report = await api(`/api/judgments/${state.judgment.id}/suggest?model=${encodeURIComponent(modelSelect.value)}`, {
+      method: "POST", signal: controller.signal,
+    });
+    if (state.suggest !== controller) return;
+    state.aiFound = report.found.length;
+    sourceCount.textContent = numbers.format(state.judgment.citations.length + state.aiFound);
+    renderSuggestions(report);
+    suggestButton.hidden = true;
+    suggestHint.hidden = true;
+  } catch (error) {
+    if (state.suggest !== controller || error.name === "AbortError") return;
+    setStatus(suggestStatus, error.message, "error");
+    suggestButton.disabled = false;
+  } finally {
+    if (state.suggest === controller) state.suggest = null;
   }
 });
 

@@ -243,3 +243,31 @@ async fn check_endpoint_sorts_citations_into_verified_review_and_invented_withou
     let empty = client.post(format!("{judgment}/check")).json(&json!({"text": "  "})).send().await.unwrap();
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
 }
+
+async fn mock_suggestions(Json(request): Json<Value>) -> Json<Value> {
+    let context: Value = serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
+    assert!(context["already_found"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
+    let draft = json!({"citations": [
+        {"text": "bridge inspection record", "page": 2},
+        {"text": "Tara Sen v. Town Board", "page": 2},
+        {"text": "Kesavananda Bharati v. State of Kerala", "page": 1}
+    ]});
+    model_envelope(&draft.to_string())
+}
+
+#[tokio::test]
+async fn suggested_citations_are_kept_only_when_found_in_the_judgment() {
+    let model = serve(Router::new().route("/gemini", post(mock_suggestions))).await;
+    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
+    let app = serve(router(AppState::new(models))).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let judgment = upload_example(&client, &app).await;
+    let report: Value = client.post(format!("{judgment}/suggest")).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(report["found"].as_array().unwrap().len(), 1);
+    assert_eq!(report["found"][0]["raw"], "bridge inspection record");
+    assert_eq!(report["found"][0]["page"], 2);
+    assert_eq!(report["duplicates"], 1);
+    assert_eq!(report["rejected"], json!(["Kesavananda Bharati v. State of Kerala"]));
+}

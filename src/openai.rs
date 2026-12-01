@@ -90,6 +90,7 @@ impl OpenAi {
         let (name, max_output_tokens) = match output {
             Output::Brief => ("judgment_brief", max_tokens),
             Output::Answer => ("judgment_answer", 2_048),
+            Output::Citations => ("judgment_citations", max_tokens),
         };
         let mut request = json!({
             "model": self.model,
