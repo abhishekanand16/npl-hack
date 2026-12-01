@@ -32,6 +32,8 @@ pub(crate) struct Citation {
     pub pages: Vec<usize>,
     pub occurrences: Vec<Occurrence>,
     pub kanoon_url: String,
+    /// The source text around the first occurrence, as evidence.
+    pub context: String,
     #[serde(skip)]
     pub key: String,
     #[serde(skip)]
@@ -343,7 +345,7 @@ static TRAILING_JUNK: LazyLock<Regex> = LazyLock::new(|| {
 /// Text before an Act's name that is not part of it: "XVI. ", "Chapter XI of the ",
 /// "In the ", "Court. The ", "List of Acts ", "Partnership Act and the ".
 static ACT_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:.*[.;:)]\s+|.*\b(?:Act|Code)\s+(?:and|or|&)\s+)?(?:the\s+)?(?:(?:(?:PART|Part|CHAPTER|Chapter|SCHEDULE|Schedule)\s+[0-9IVXLCDM]+[A-Z]?\.?\s+(?:of\s+)?|[IVXLCDM]+\.\s+|(?:Under|In|To|Of|List\s+of\s+Acts|Ordinance\s+to)\s+)(?:the\s+)?)*").unwrap()
+    Regex::new(r"^(?:.*[.;:)]\s+|.*\b(?:Act|Code)\s+(?:and|or|&)\s+)?(?:the\s+)?(?:(?:(?:PART|Part|CHAPTER|Chapter|SCHEDULE|Schedule)\s+[0-9IVXLCDM]+[A-Z]?\.?\s+(?:of\s+)?|[IVXLCDM]+\.\s+|(?:Under|In|To|Of|By|As|Both|Either|Neither|Since|While|Whereas|Further|Thus|Hence|Also|And|But|Unlike|Like|List\s+of\s+Acts|Ordinance\s+to)\s+)(?:the\s+)?)*").unwrap()
 });
 static YEAR_REFERENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:act\s*(?:of\s*)?,?\s*(?P<y1>(?:18|19|20)[0-9]{2})|(?P<y2>(?:18|19|20)[0-9]{2})\s+act)$").unwrap());
@@ -563,6 +565,28 @@ pub(crate) fn hits<'a>(text: &'a str, source_page: Option<usize>, aliases: &Alia
     hits
 }
 
+/// Up to `CONTEXT_CHARS` characters either side of a citation, cut at word boundaries.
+const CONTEXT_CHARS: usize = 160;
+
+fn context(text: &str, range: &Range<usize>) -> String {
+    let before = &text[..range.start];
+    let start = before.char_indices().rev().nth(CONTEXT_CHARS).map_or(0, |(index, _)| {
+        before[index..].find(char::is_whitespace).map_or(index, |space| index + space + 1)
+    });
+    let after = &text[range.end..];
+    let end = after.char_indices().nth(CONTEXT_CHARS).map_or(text.len(), |(index, _)| {
+        range.end + after[..index].rfind(char::is_whitespace).unwrap_or(index)
+    });
+    let mut snippet = text[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        snippet.insert_str(0, "… ");
+    }
+    if end < text.len() {
+        snippet.push_str(" …");
+    }
+    snippet
+}
+
 pub(crate) fn kanoon_url(citation: &str) -> String {
     let query = citation.split_whitespace().collect::<Vec<_>>().join(" ");
     let params = form_urlencoded::Serializer::new(String::new())
@@ -592,6 +616,7 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
                     pages: Vec::new(),
                     occurrences: Vec::new(),
                     kanoon_url: kanoon_url(hit.raw),
+                    context: context(text, &hit.range),
                     key: hit.key,
                     legal: hit.legal,
                 });

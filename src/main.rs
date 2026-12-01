@@ -202,6 +202,27 @@ struct Question {
     model: ModelChoice,
 }
 
+#[derive(Deserialize)]
+struct CheckRequest {
+    text: String,
+}
+
+/// Checks citations in any text against the judgment, with no model call. This is the
+/// same check every brief bullet and answer goes through, exposed for spot checks.
+async fn check_citations(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<CheckRequest>, JsonRejection>,
+) -> Result<Json<verify::CheckedCitations>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Send the text to check as a text string."))?;
+    let text = body.text.trim();
+    if text.is_empty() || text.chars().take(MAX_QUESTION_CHARS + 1).count() > MAX_QUESTION_CHARS {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Enter text between 1 and 2,000 characters."));
+    }
+    let judgment = state.judgment(id)?;
+    Ok(Json(judgment.verifier.check(&judgment.pages, text)))
+}
+
 async fn ask(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -237,6 +258,7 @@ fn router(state: AppState) -> Router {
         .route("/api/models", get(model_options))
         .route("/api/judgments/{id}/summarise", post(summarise))
         .route("/api/judgments/{id}/ask", post(ask))
+        .route("/api/judgments/{id}/check", post(check_citations))
         .fallback_service(ServeDir::new(web_root))
         .with_state(state)
 }
