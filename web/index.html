@@ -74,7 +74,7 @@
               <button class="button button-secondary button-small" type="button" id="print-brief" hidden>Print brief</button>
             </header>
             <div class="brief-controls">
-              <div class="status-row">
+              <div class="status-row thinking-state">
                 <p class="status" id="brief-status" role="status"></p>
                 <span id="brief-timer" class="elapsed" aria-hidden="true"></span>
               </div>
@@ -124,7 +124,9 @@
 
             <section class="ask-tool" id="question-tool" aria-label="Question">
               <div class="tool-output">
-                <p class="status" id="question-status" role="status"></p>
+                <div class="thinking-state">
+                  <p class="status" id="question-status" role="status"></p>
+                </div>
                 <div id="question-results" hidden></div>
               </div>
               <form class="composer" id="question-form">

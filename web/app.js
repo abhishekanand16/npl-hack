@@ -426,7 +426,7 @@ async function loadBrief(generate = false) {
   const title = language === "hi" ? "Hindi" : "English";
   const previous = state.visibleBrief ? " Showing the previous brief." : "";
   if (generate) {
-    setStatus(briefStatus, `Writing and checking the ${title} brief…${previous}`, "busy");
+    setStatus(briefStatus, `Writing and checking the ${title} brief…${previous}`, "thinking");
     if (state.visibleBrief) briefResults.dataset.stale = "true";
     const started = performance.now();
     const updateTime = () => { briefTimer.textContent = `${Math.floor((performance.now() - started) / 1000)}s`; };
@@ -728,7 +728,7 @@ questionForm.addEventListener("submit", async event => {
   state.question = controller;
   askButton.disabled = true;
   questionResults.hidden = true;
-  setStatus(questionStatus, "Finding relevant passages…", "busy");
+  setStatus(questionStatus, "Finding relevant passages…", "thinking");
   try {
     const result = await api(judgmentPath("ask"), postJson({ question }, controller.signal));
     if (state.question !== controller) return;
