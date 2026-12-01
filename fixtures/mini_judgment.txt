@@ -1,0 +1,21 @@
+[[PAGE 1]]
+SUPREME COURT OF INDIA
+River School v. District Board
+Civil Appeal No. 1234 of 2025
+2025 INSC 741
+12 March 2025
+Justice Mira Sen and Justice Arjun Rao
+
+This is a fictional judgment for testing NyayaBrief.
+The District Board suspended the school's bus permit after a bridge inspection. The school received an unsigned notice eight days after the suspension.
+The issue is whether the school was entitled to a hearing before the Board suspended its permit.
+
+[[PAGE 2]]
+The petitioner relied on Tara Sen v. Town Board, (2017) 8 SCC 746, and argued that advance notice was required. The respondent relied on District Council v. Hari Das, AIR 2014 SC 2756, and argued that the closure was urgent.
+Counsel referred to Section 302 of the Indian Penal Code, 1860. The court found that provision irrelevant to the permit dispute.
+Article 21 of the Constitution was also discussed. The parties agreed that the bridge inspection record was the best evidence of the safety risk.
+
+[[PAGE 3]]
+The inspection record noted loose bolts on the eastern pedestrian bridge but did not recommend suspending bus permits.
+Following Tara Sen v. Town Board, 2017 (8) SCC 746, the court held that the Board had failed to show any immediate risk that prevented notice.
+The appeal is allowed. The permit suspension is set aside. The Board may make a fresh decision after giving the school a hearing.

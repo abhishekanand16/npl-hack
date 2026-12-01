@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe6">
+  <title>NyayaBrief · Indian judgment briefs</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=Source+Serif+4:ital,wght@0,400;0,600;1,400&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span>NyayaBrief</span>
+      </a>
+      <a class="quiet-link" href="#verification">How citations are checked</a>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="intro-title">
+      <div class="intro-copy">
+        <h1 id="intro-title">Read a judgment<br><em>in five parts</em></h1>
+        <p>Upload an Indian judgment to get a brief with a source passage for each point and a separate ledger of citations.</p>
+      </div>
+      <div class="upload-tray">
+        <div class="drop-zone" id="drop-zone">
+          <span class="file-icon" aria-hidden="true"><span></span></span>
+          <div class="file-copy">
+            <p class="file-title" id="file-name">Drop a judgment here</p>
+            <p class="file-details" id="file-details">PDF or UTF-8 text · up to 20 MB</p>
+          </div>
+          <button class="button button-primary" id="choose-file" type="button" aria-describedby="file-details upload-note">Choose file</button>
+          <input id="file-input" type="file" accept=".pdf,.txt,application/pdf,text/plain" hidden>
+        </div>
+        <p class="status" id="upload-status" role="status" aria-live="polite"></p>
+        <p class="upload-note" id="upload-note">Use public judgments only. Briefs and answers send extracted text to Gemini.</p>
+      </div>
+    </section>
+
+    <dl class="metrics" id="metrics" hidden aria-label="Citation counts" aria-live="polite">
+      <div><dt>Source citations</dt><dd id="source-count">—</dd></div>
+      <div><dt>Verified in brief</dt><dd id="used-count">—</dd></div>
+      <div><dt>Invented in brief</dt><dd id="invented-count">—</dd></div>
+    </dl>
+
+    <div class="workspace">
+      <aside class="panel ledger" aria-labelledby="ledger-title">
+        <div class="panel-head">
+          <h2 id="ledger-title">Citation ledger</h2>
+        </div>
+        <p class="panel-message" id="ledger-message" role="status">Source citations will appear here as soon as extraction finishes.</p>
+        <ol class="ledger-list" id="ledger-list" hidden aria-label="Citations found in the judgment"></ol>
+      </aside>
+
+      <article class="panel brief" aria-labelledby="brief-title">
+        <header class="panel-head">
+          <h2 id="brief-title">Judgment brief</h2>
+          <div class="languages" role="group" aria-label="Brief language">
+            <button type="button" data-language="en" aria-pressed="true" disabled>English</button>
+            <button type="button" data-language="hi" aria-pressed="false" disabled><span lang="hi">हिन्दी</span></button>
+          </div>
+        </header>
+        <p class="panel-message status" id="brief-status" role="status" aria-live="polite">Upload a judgment to start.</p>
+        <button class="button button-secondary retry" type="button" id="retry-brief" hidden>Retry brief</button>
+        <div class="brief-results" id="brief-results" hidden></div>
+
+        <section class="questions" id="questions" aria-labelledby="question-title" hidden>
+          <form id="question-form">
+            <label id="question-title" for="question-input">Ask about this judgment</label>
+            <div class="question-controls">
+              <input id="question-input" name="question" placeholder="What did the court order?" required maxlength="2000" autocomplete="off">
+              <button class="button button-primary" id="ask-button" type="submit">Ask</button>
+            </div>
+          </form>
+          <p class="status" id="question-status" role="status" aria-live="polite"></p>
+          <div id="question-results" hidden></div>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="shell footer" id="verification">
+    <p>For study purposes only. Detected citations are checked against the uploaded judgment alone. Evidence shows the closest text match for each point.</p>
+  </footer>
+</body>
+</html>
