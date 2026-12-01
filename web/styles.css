@@ -85,30 +85,36 @@ input::placeholder { color: var(--muted); }
 .status:empty, .elapsed:empty { display: none; }
 .status { color: var(--muted); font-size: .88rem; }
 .status[data-state="error"], .metrics dd.has-invented { color: var(--invented); }
-/* Gavel loader: the hammer rises, spins once, strikes the block, and sparks fly. One 1.4s loop. */
-.gavel { display: inline-block; width: 1.35em; height: 1.35em; margin-inline-end: .45em; vertical-align: -.33em; }
+/* Gavel loader: the gavel lifts, spins once, swings down onto the block, and sparks fly. One 1.4s loop. */
+.gavel { display: inline-block; width: 1.6em; height: 1.3em; margin-inline-end: .45em; vertical-align: -.32em; }
 .gavel svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.gavel-pad { fill: #a99b85; transform-box: fill-box; transform-origin: 50% 100%; animation: gavel-pad 1.4s infinite; }
+.gavel .wood { fill: #8a3a1f; }
+.gavel .wood-dark { fill: #5e2312; }
+.gavel .groove { fill: #44170b; }
+.gavel .brass { fill: #c79b3b; }
+.gavel .brass-shine { fill: #efd486; }
+.gavel .shine { fill: #fff; opacity: .2; }
+.gavel-block { transform-box: fill-box; transform-origin: 50% 100%; animation: gavel-block 1.4s infinite; }
 .gavel-hammer { transform-box: fill-box; transform-origin: 50% 50%; animation: gavel-strike 1.4s infinite; }
-.gavel-head { fill: var(--verified); }
-.gavel-band { fill: #cfe0c4; }
-.gavel-handle { fill: #7a5634; }
-.spark { fill: #e8a91c; opacity: 0; transform-box: fill-box; transform-origin: 50% 50%; animation: 1.4s cubic-bezier(.2, .7, .3, 1) infinite; }
+.spark { fill: #f0b429; opacity: 0; transform-box: fill-box; transform-origin: 50% 50%; animation: 1.4s cubic-bezier(.2, .7, .3, 1) infinite; }
 .spark-1 { animation-name: spark-1; }
 .spark-2 { animation-name: spark-2; }
 .spark-3 { animation-name: spark-3; }
 .spark-4 { animation-name: spark-4; }
+/* Positive rotation lifts the head (left end). The spin ends with the head cocked up at
+   385deg, then the gavel swings down to 360deg, which is the resting pose, so the loop is seamless. */
 @keyframes gavel-strike {
-  0%   { transform: translate(0, 0) rotate(0deg); animation-timing-function: cubic-bezier(.3, 0, .2, 1); }
-  48%  { transform: translate(1px, -7px) rotate(-250deg); animation-timing-function: cubic-bezier(.4, 0, .9, .4); }
-  60%  { transform: translate(.6px, -6px) rotate(-345deg); animation-timing-function: cubic-bezier(.6, 0, 1, .6); }
-  72%  { transform: translate(0, 0) rotate(-360deg); }
-  78%  { transform: translate(0, -.6px) rotate(-362deg); }
-  84%, 100% { transform: translate(0, 0) rotate(-360deg); }
+  0%   { transform: translate(0, 0) rotate(0deg); animation-timing-function: cubic-bezier(.4, 0, .6, 1); }
+  16%  { transform: translate(0, -3px) rotate(18deg); animation-timing-function: cubic-bezier(.3, 0, .5, 1); }
+  52%  { transform: translate(0, -8px) rotate(230deg); animation-timing-function: cubic-bezier(.3, 0, .6, 1); }
+  64%  { transform: translate(0, -5px) rotate(385deg); animation-timing-function: cubic-bezier(.7, 0, 1, .7); }
+  72%  { transform: translate(0, 0) rotate(360deg); animation-timing-function: ease-out; }
+  77%  { transform: translate(0, -.7px) rotate(362deg); animation-timing-function: ease-in; }
+  84%, 100% { transform: translate(0, 0) rotate(360deg); }
 }
-@keyframes gavel-pad {
+@keyframes gavel-block {
   0%, 71%, 82%, 100% { transform: scale(1, 1); }
-  74% { transform: scale(1.04, .78); }
+  74% { transform: scale(1.03, .86); }
 }
 @keyframes spark-1 {
   0%, 71% { opacity: 0; transform: translate(0, 0) scale(1); }
@@ -175,8 +181,8 @@ input::placeholder { color: var(--muted); }
 /* While the brief or an answer is being written, the gavel is larger and sits above the text. */
 .thinking-state > .status[data-state="thinking"] .gavel {
   display: block;
-  width: 58px;
-  height: 58px;
+  width: 70px;
+  height: 57px;
   margin: 0 auto 10px;
 }
 .brief-results { padding: 0 22px; }
@@ -287,7 +293,7 @@ input::placeholder { color: var(--muted); }
   .ask-modes, .rejected-suggestions { margin-inline: 13px; }
   .brief-controls { flex-wrap: wrap; align-items: flex-start; }
   .thinking-state:has(> .status[data-state="thinking"]) { padding-block: 14px 9px; }
-  .thinking-state > .status[data-state="thinking"] .gavel { width: 50px; height: 50px; }
+  .thinking-state > .status[data-state="thinking"] .gavel { width: 60px; height: 49px; }
   .source-column { position: static; }
   .source-empty { display: none; }
   .source-panel:modal {

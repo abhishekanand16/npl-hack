@@ -108,21 +108,35 @@ function node(tag, className, text) {
   return element;
 }
 
-// A gavel striking its sound block, shown while work is in progress. Decorative only:
-// the status text carries the meaning for screen readers.
-const GAVEL_SVG = `<svg viewBox="0 0 24 24" focusable="false">
-  <rect class="gavel-pad" x="4" y="19" width="16" height="3" rx="1.2"/>
+// A mahogany gavel striking its sound block, shown while work is in progress: an upright
+// barrel head with a brass band and wider striking faces, a turned handle out of its side,
+// and a two-tier block. Decorative only: the status text carries the meaning.
+const GAVEL_SVG = `<svg viewBox="0 0 32 26" focusable="false">
+  <g class="gavel-block">
+    <rect class="wood-dark" x="1" y="22" width="16.2" height="3.2" rx=".7"/>
+    <rect class="wood" x="2.8" y="19.7" width="12.6" height="2.6" rx=".6"/>
+    <rect class="shine" x="3.4" y="20" width="11.4" height=".5" rx=".25"/>
+  </g>
   <g class="gavel-hammer">
-    <rect class="gavel-handle" x="15.2" y="5.2" width="1.7" height="10" rx=".85" transform="rotate(42 12 14.5)"/>
-    <rect class="gavel-head" x="7" y="12.5" width="9" height="5.5" rx="1.5"/>
-    <rect class="gavel-band" x="8.6" y="12.5" width="1.3" height="5.5"/>
-    <rect class="gavel-band" x="13.1" y="12.5" width="1.3" height="5.5"/>
+    <path class="wood" d="M15.6 12.5 L27.6 13.05 Q28.8 12.95 29.6 13.4 Q30.4 13.75 29.6 14.1 Q28.8 14.55 27.6 14.45 L15.6 15 Z"/>
+    <rect class="shine" x="16.2" y="12.85" width="11" height=".4" rx=".2"/>
+    <rect class="wood-dark" x="12.3" y="12.15" width="1.9" height="3.2" rx=".75"/>
+    <rect class="wood" x="14" y="12.7" width="1.1" height="2.1" rx=".45"/>
+    <rect class="wood-dark" x="14.9" y="12.35" width="1.2" height="2.8" rx=".55"/>
+    <rect class="wood" x="5.6" y="9" width="7" height="9.6" rx="1.1"/>
+    <rect class="wood-dark" x="5" y="7.9" width="8.2" height="1.9" rx=".9"/>
+    <rect class="wood-dark" x="5" y="17.8" width="8.2" height="1.9" rx=".9"/>
+    <rect class="groove" x="5.6" y="10.6" width="7" height=".45"/>
+    <rect class="groove" x="5.6" y="16.6" width="7" height=".45"/>
+    <rect class="brass" x="5.5" y="12.2" width="7.2" height="3.1"/>
+    <rect class="brass-shine" x="5.5" y="12.5" width="7.2" height=".65"/>
+    <rect class="shine" x="6.6" y="9.2" width="1.1" height="9.2" rx=".55"/>
   </g>
   <g class="gavel-sparks">
-    <circle class="spark spark-1" cx="6.6" cy="18.2" r="1.05"/>
-    <circle class="spark spark-2" cx="7.4" cy="17.6" r=".85"/>
-    <circle class="spark spark-3" cx="16.4" cy="18.2" r="1.05"/>
-    <circle class="spark spark-4" cx="15.6" cy="17.6" r=".85"/>
+    <circle class="spark spark-1" cx="4.6" cy="19.3" r="1"/>
+    <circle class="spark spark-2" cx="5.5" cy="18.7" r=".8"/>
+    <circle class="spark spark-3" cx="13.6" cy="19.3" r="1"/>
+    <circle class="spark spark-4" cx="12.7" cy="18.7" r=".8"/>
   </g>
 </svg>`;
 
