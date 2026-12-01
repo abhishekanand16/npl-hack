@@ -1,0 +1,34 @@
+[
+  {
+    "document": "2024-insc-753-sukanya-shantha.pdf",
+    "required": [
+      ["unconstitutional", "struck down"],
+      ["three months", "3 months"],
+      ["registers", "caste column"],
+      ["denotified tribes"],
+      ["suo motu"],
+      ["regular inspections", "joint inspections"],
+      ["three weeks", "3 weeks"]
+    ]
+  },
+  {
+    "document": "2025-insc-1330-madras-bar-association.pdf",
+    "required": [
+      ["unconstitutional", "struck down"],
+      ["mba iv", "madras bar association iv"],
+      ["national tribunals commission"],
+      ["four months", "4 months"],
+      ["old rules", "parent statute", "protected"]
+    ]
+  },
+  {
+    "document": "scr-2024-3-187-293.pdf",
+    "required": [
+      ["cbi"],
+      ["preliminary report", "committee report"],
+      ["three months", "3 months"],
+      ["disciplinary proceedings"],
+      ["six months", "6 months"]
+    ]
+  }
+]

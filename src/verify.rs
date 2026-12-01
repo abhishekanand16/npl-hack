@@ -1,11 +1,11 @@
 use crate::citations::{
-    Aliases, Citation, CitationKind, Hit, LegalReference, contains_normalized, hits, kanoon_url,
-    law_pattern, matches_law, normalize, numbered_references,
+    Aliases, Citation, CitationKind, Hit, LegalReference, Occurrence, WORDS, contains_normalized,
+    context, hits, kanoon_url, law_pattern, matches_law, normalize, numbered_references,
 };
 use serde::Serialize;
 use std::{collections::{HashMap, HashSet}, ops::Range};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct CitationSpan {
     pub raw: String,
     pub kind: CitationKind,
@@ -13,6 +13,8 @@ pub(crate) struct CitationSpan {
     pub byte_end: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Occurrence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kanoon_url: Option<String>,
     /// For a citation that needs review: the closest citation in the judgment.
@@ -95,6 +97,7 @@ pub(crate) struct Verifier {
 }
 
 impl Verifier {
+    #[cfg(test)]
     pub(crate) fn new(pages: &[String], ledger: &[Citation]) -> Self {
         let texts: Vec<_> = pages.iter().map(String::as_str).collect();
         Self::with_aliases(pages, ledger, Aliases::from_pages(&texts))
@@ -136,23 +139,20 @@ impl Verifier {
         &self.aliases
     }
 
-    pub(crate) fn appears_in_preamble(&self, value: &str) -> bool {
+    pub(crate) fn metadata_page(&self, value: &str, allow_closing: bool) -> Option<usize> {
         let value = normalize(value);
-        self.page_index.iter().take(3).any(|page| contains_normalized(&page.normalized, &value))
-    }
-
-    /// The closing pages, where neutral-citation (INSC) judgments put the judges'
-    /// signatures and the date.
-    pub(crate) fn appears_in_closing(&self, value: &str) -> bool {
-        let value = normalize(value);
-        self.page_index.iter().rev().take(2).any(|page| contains_normalized(&page.normalized, &value))
+        self.page_index.iter().enumerate().find_map(|(index, page)| {
+            let eligible = index < 3 || (allow_closing && index >= self.page_index.len().saturating_sub(2));
+            (eligible && contains_normalized(&page.normalized, &value)).then_some(index + 1)
+        })
     }
 
     pub(crate) fn check(&self, pages: &[String], text: &str) -> CheckedCitations {
         let mut checked = CheckedCitations::default();
         for hit in hits(text, None, &self.aliases) {
             let source_id = self.ledger_ids.get(&hit.kind).and_then(|ids| ids.get(&hit.key)).copied();
-            let verified = source_id.is_some() || self.appears_in_source(pages, &hit);
+            let source = source_id.is_none().then(|| self.find_in_source(pages, &hit)).flatten();
+            let verified = source_id.is_some() || source.is_some();
             let closest = if verified { None } else { self.closest(&hit) };
             let span = CitationSpan {
                 raw: hit.raw.to_owned(),
@@ -160,6 +160,7 @@ impl Verifier {
                 byte_start: hit.range.start,
                 byte_end: hit.range.end,
                 source_id,
+                source,
                 kanoon_url: verified.then(|| kanoon_url(hit.raw)),
                 closest: closest.clone(),
                 key: hit.key,
@@ -190,23 +191,36 @@ impl Verifier {
             .map(|(_, entry)| entry.closest.clone())
     }
 
-    fn appears_in_source(&self, pages: &[String], hit: &Hit<'_>) -> bool {
+    fn find_in_source(&self, pages: &[String], hit: &Hit<'_>) -> Option<Occurrence> {
         if let Some(legal) = &hit.legal {
             return self.legal_reference_matches(pages, hit.kind, legal);
         }
         // Named Acts are extracted on every page. Use the exact ledger key checked
         // by the caller so a longer Act title cannot verify a shorter one.
         if hit.kind == CitationKind::Act {
-            return false;
+            return None;
         }
         let normalized = normalize(hit.raw);
-        self.page_index.iter().any(|page| contains_normalized(&page.normalized, &normalized))
+        let (index, page) = self.page_index.iter().enumerate()
+            .find(|(_, page)| contains_normalized(&page.normalized, &normalized))?;
+        let (start, _) = page.normalized.match_indices(&normalized).find(|(start, _)| {
+            let end = start + normalized.len();
+            (*start == 0 || page.normalized.as_bytes()[start - 1] == b' ')
+                && (end == page.normalized.len() || page.normalized.as_bytes()[end] == b' ')
+        })?;
+        let skip = page.normalized.as_bytes()[..start].iter().filter(|byte| **byte == b' ').count();
+        let text = &pages[index];
+        let mut words = WORDS.find_iter(text).skip(skip);
+        let first = words.next()?;
+        let last = words.take(normalized.split_whitespace().count().saturating_sub(1)).last().unwrap_or(first);
+        Some(source_occurrence(index + 1, text, first.start()..last.end()))
     }
 
-    fn legal_reference_matches(&self, pages: &[String], kind: CitationKind, legal: &LegalReference) -> bool {
+    fn legal_reference_matches(&self, pages: &[String], kind: CitationKind, legal: &LegalReference) -> Option<Occurrence> {
         let law = law_pattern(&legal.law);
         let mut found = HashSet::new();
-        for (text, page) in pages.iter().zip(&self.page_index) {
+        let mut location = None;
+        for (index, (text, page)) in pages.iter().zip(&self.page_index).enumerate() {
             let mut mentions = page.numbered.iter().filter(|mention| {
                 mention.kind == kind
                     && mention.explicit_law.as_ref().is_none_or(|name| name == &legal.law)
@@ -224,6 +238,7 @@ impl Verifier {
                 // Act 1986" resolved to the Consumer Protection Act, 1986.
                 if mention.explicit_law.as_ref() == Some(&legal.law) {
                     found.extend(mention.numbers.iter().map(String::as_str));
+                    location = Some((index, mention.range.clone()));
                     continue;
                 }
                 let next = aliases.partition_point(|alias| alias.start < mention.range.start);
@@ -236,14 +251,23 @@ impl Verifier {
                     || next.checked_sub(1).is_some_and(|previous| close(&aliases[previous]))
                 {
                     found.extend(mention.numbers.iter().map(String::as_str));
+                    location = Some((index, mention.range.clone()));
                 }
             }
             if legal.numbers.iter().all(|number| found.contains(number.as_str())) {
-                return true;
+                break;
             }
         }
-        false
+        if !legal.numbers.iter().all(|number| found.contains(number.as_str())) {
+            return None;
+        }
+        let (index, range) = location?;
+        Some(source_occurrence(index + 1, &pages[index], range))
     }
+}
+
+fn source_occurrence(page: usize, text: &str, range: Range<usize>) -> Occurrence {
+    Occurrence { page, byte_start: range.start, byte_end: range.end, context: context(text, &range) }
 }
 
 #[cfg(test)]
@@ -254,6 +278,26 @@ mod tests {
     fn verifier(pages: &[String]) -> Verifier {
         let refs: Vec<_> = pages.iter().map(String::as_str).collect();
         Verifier::new(pages, &extract_ledger(&refs))
+    }
+
+    #[test]
+    fn metadata_uses_closing_pages_only_for_fields_that_allow_them() {
+        let pages = [
+            "SUPREME COURT OF INDIA",
+            "Statement of facts",
+            "Submissions",
+            "The High Court order dated 17 July 2023",
+            "Reasons",
+            "The appeal is dismissed.",
+            "Justice Mira Sen\n12 March 2025",
+        ].map(str::to_owned);
+        let verifier = verifier(&pages);
+        assert_eq!(verifier.metadata_page("SUPREME COURT OF INDIA", false), Some(1));
+        assert_eq!(verifier.metadata_page("Justice Mira Sen", true), Some(7));
+        assert_eq!(verifier.metadata_page("12 March 2025", true), Some(7));
+        assert_eq!(verifier.metadata_page("12 March 2025", false), None);
+        assert_eq!(verifier.metadata_page("17 July 2023", true), None);
+        assert_eq!(verifier.metadata_page("12 March 2026", true), None);
     }
 
     #[test]

@@ -15,13 +15,15 @@ pub(crate) enum CitationKind {
     Article,
     CourtRule,
     CaseNumber,
+    Other,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Occurrence {
     pub page: usize,
     pub byte_start: usize,
     pub byte_end: usize,
+    pub context: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -632,6 +634,14 @@ pub(crate) fn extract_ledger(pages: &[&str]) -> Vec<Citation> {
 /// Extracts a ledger using short forms defined elsewhere, e.g. the whole
 /// judgment's aliases when only a few retrieved passages are scanned.
 pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Citation> {
+    extract_ledger_segments(pages, aliases, true)
+}
+
+pub(crate) fn extract_passage_ledger(passages: &[&str], aliases: &Aliases) -> Vec<Citation> {
+    extract_ledger_segments(passages, aliases, false)
+}
+
+fn extract_ledger_segments(pages: &[&str], aliases: &Aliases, join_pages: bool) -> Vec<Citation> {
     let mut ledger: Vec<Citation> = Vec::new();
     let mut indices = HashMap::new();
     let mut record = |hit: Hit<'_>, page: usize, occurrence: Range<usize>, snippet: String| {
@@ -644,7 +654,7 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
                 pages: Vec::new(),
                 occurrences: Vec::new(),
                 kanoon_url: kanoon_url(hit.raw),
-                context: snippet,
+                context: snippet.clone(),
                 key: hit.key,
                 legal: hit.legal,
             });
@@ -654,7 +664,7 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
         if citation.pages.last() != Some(&page) {
             citation.pages.push(page);
         }
-        citation.occurrences.push(Occurrence { page, byte_start: occurrence.start, byte_end: occurrence.end });
+        citation.occurrences.push(Occurrence { page, byte_start: occurrence.start, byte_end: occurrence.end, context: snippet });
     };
     for (page_index, text) in pages.iter().enumerate() {
         let page = page_index + 1;
@@ -662,6 +672,9 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
             let snippet = context(text, &hit.range);
             let occurrence = hit.range.clone();
             record(hit, page, occurrence, snippet);
+        }
+        if !join_pages {
+            continue;
         }
         // A citation split by the page break ("[2015]" ends one page, "15 SCR 287" starts the
         // next) is found by scanning the join; it is recorded on the page where it starts.
@@ -824,6 +837,8 @@ mod tests {
         assert_eq!(split.pages, [1]);
         assert!(split.context.contains("joinder"));
         assert_eq!(ledger.iter().filter(|citation| citation.kind == CitationKind::Reporter).count(), 1);
+        let separate = extract_passage_ledger(&[&first, &second], &Aliases::default());
+        assert!(raws(&separate, CitationKind::Reporter).is_empty());
     }
 
     #[test]

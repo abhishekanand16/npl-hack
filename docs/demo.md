@@ -20,6 +20,8 @@
 
 ## 2. The brief (1.5 min)
 
+- Click **Generate brief**.
+
 - The five sections: facts, issues, arguments by side, decision, reasoning. Title, date and bench are accepted only if they appear verbatim in the judgment.
 - Green citations in the brief were verified against the source and link to an Indian Kanoon search.
 - Open **Source · p.** under a bullet to show the passage that supports it.

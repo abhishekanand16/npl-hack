@@ -1,5 +1,5 @@
-use crate::models::{ModelError, Output};
-use reqwest::{Client, StatusCode, header};
+use crate::{models::{ModelError, Output}, provider::{ProviderClient, Usage, status_error}};
+use reqwest::header;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -8,7 +8,7 @@ const RESPONSES_ENDPOINT: &str = "https://api.openai.com/v1/responses";
 
 #[derive(Clone)]
 pub(crate) struct OpenAi {
-    client: Client,
+    client: ProviderClient,
     endpoint: String,
     model: String,
     authorization: header::HeaderValue,
@@ -39,7 +39,7 @@ impl OpenAi {
         &self.model
     }
 
-    pub(crate) fn new(client: Client, key: Option<String>, model: Option<String>) -> Option<Self> {
+    pub(crate) fn new(client: ProviderClient, key: Option<String>, model: Option<String>) -> Option<Self> {
         let key = key?;
         let key = key.trim();
         if key.is_empty() {
@@ -68,9 +68,11 @@ impl OpenAi {
         output: Output,
         schema: Value,
         max_tokens: usize,
+        usage: &mut Usage,
     ) -> Result<T, ModelError> {
         let (name, max_output_tokens) = match output {
             Output::Brief => ("judgment_brief", max_tokens),
+            Output::Translation => ("brief_translation", max_tokens),
             Output::Answer => ("judgment_answer", 2_048),
             Output::Citations => ("judgment_citations", max_tokens),
         };
@@ -85,29 +87,22 @@ impl OpenAi {
         if self.model == DEFAULT_MODEL {
             request["reasoning"] = json!({"effort": "low"});
         }
-        let response = self
-            .client
-            .post(&self.endpoint)
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| ModelError::Unavailable)?;
-        if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            return Err(ModelError::RateLimited);
+        usage.attempts += 1;
+        let response = self.client.send(self.client.post(&self.endpoint)
+            .header(header::AUTHORIZATION, self.authorization.clone()).json(&request)).await?;
+        if !response.status.is_success() {
+            return Err(status_error(response.status));
         }
-        if !response.status().is_success() {
-            return Err(ModelError::Unavailable);
-        }
-        let envelope: Value = response.json().await.map_err(|_| ModelError::InvalidResponse)?;
+        let envelope: Value = serde_json::from_str(&response.body).map_err(|_| ModelError::InvalidResponse)?;
+        usage.input_tokens = envelope["usage"]["input_tokens"].as_u64();
+        usage.output_tokens = envelope["usage"]["output_tokens"].as_u64();
         parse_response(&envelope).ok_or(ModelError::InvalidResponse)
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_endpoint(endpoint: String) -> Self {
-        let client = Client::builder().no_proxy().build().unwrap();
-        let mut openai = Self::new(client, Some("test-openai-key".to_owned()), None).unwrap();
-        openai.endpoint = endpoint;
+    pub(crate) fn with_mock(service: axum::Router) -> Self {
+        let mut openai = Self::new(ProviderClient::mock(service), Some("test-openai-key".to_owned()), None).unwrap();
+        openai.endpoint = "http://provider.test/openai".to_owned();
         openai
     }
 }

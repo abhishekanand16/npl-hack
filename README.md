@@ -24,12 +24,12 @@ In VS Code, open `.env` and fill in the keys you want to use. NyayaBrief reads t
 GPT-6 Luna uses low reasoning effort by default in NyayaBrief. OpenAI's standard rates are $0.10 per million uncached input tokens and $0.50 per million output tokens. A request with 20,000 input tokens and 1,000 output tokens costs about $0.0025 at those rates. [GPT-6 Luna pricing](https://developers.openai.com/api/docs/models/gpt-6-luna)
 
 ```zsh
-cargo run
+cargo run --release
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000). Upload `fixtures/mini_judgment.txt` to try the app with a fictional judgment. Text extraction and the citation ledger work with the key field blank. Restart the server after changing `.env`.
+Open the local app and click **Try demo** to load a fictional judgment. Text extraction, the ledger, and the citation checker work with the key field blank. Restart the server after changing `.env`. [Open NyayaBrief](http://127.0.0.1:3000)
 
-NyayaBrief uses the OpenAI model configured on the server. Change `OPENAI_MODEL` in `.env` and restart to use a different supported model.
+**Generate brief** starts the first AI request. Switching languages loads a cached brief when available. The server uses the OpenAI model configured in `.env`.
 
 The tests use a synthetic judgment and a local OpenAI mock.
 
@@ -37,35 +37,14 @@ The tests use a synthetic judgment and a local OpenAI mock.
 cargo test
 ```
 
-## Evaluation
-
-On Supreme Court judgments that were not used to build it ([R6 report](docs/evaluation/r6-evaluation.md), [R8 update](docs/evaluation/r8-coverage-and-summary-check.md)):
-
-| Measure | Result |
-| --- | --- |
-| Precedents in the editors' "Case Law Reference" tables also found in the judgment body | 99.7% (set A); 94.7% on the untouched set B, 100% after the fixes it prompted |
-| Table citations whose format the ledger reads (Indian, English, Commonwealth, US, High Court and journal reports) | 98.0% (set A), 100% (set B) |
-| Ledger precision, 60 random entries labelled by hand | 83.3% strict, 88.3% with boundary errors counted correct; both error causes since fixed |
-| Planted citations sorted correctly (real → verified, typo → needs review, fabricated, uncited landmark case, wrong section or Act year → invented) | 99.1% (339) and 98.0% (151) |
-| Brief decisions matching the final order and headnote, 5 judgments checked by hand | 5 of 5 |
-| Invented citations in those model-written briefs | 0 genuine, 1 false alarm (since fixed) |
-
-Run the offline evaluation (no model calls) on any folder of judgment PDFs:
-
-```sh
-cargo run --release -- eval path/to/pdfs report.json
-```
-
 ## Demo with a public judgment
 
-A step-by-step script with expected results is in [docs/demo.md](docs/demo.md). In short:
+[Six-minute presentation walkthrough](docs/demo.md)
 
-1. Upload `fixtures/test-pdfs/scr-2023-10-1155-1173.pdf` and watch the ledger fill. Expand **Source** under an entry, and under a brief bullet.
-2. In **Check a citation**, paste `Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225` (not in this judgment) and `2022 INSC 537` (needs review: the judgment cites `2022 INSC 573`).
-3. Upload `fixtures/test-pdfs/2025-insc-1086-amit-nehra.pdf` and ask what the court ordered, which precedents it relied on, and what the mayor instructed the resolution professional (withheld: not in the judgment).
-4. Press **Find more with AI** on `fixtures/test-pdfs/2024-insc-403-shriram-chits.pdf`, and switch a brief to हिन्दी.
-
-If a brief fails with a rate-limit message, check your OpenAI API quota and retry.
+1. Use a text-based Supreme Court judgment. A document with 15–40 pages is a practical demo size. Try the 18-page judgment `2025 INSC 1086`. [Download the judgment](https://api.sci.gov.in/supremecourt/2025/12633/12633_2025_4_1501_64074_Judgement_09-Sep-2025.pdf)
+2. Upload the PDF and open **Citations**. Search for `2022 SCC Online NCLAT 245`, open the source passage, and use **Open PDF page** to inspect the original.
+3. Click **Generate brief**. Open a source link from a bullet, then try **Brief audit** under **Citations** to filter the verification results.
+4. Use **Final order** in **Ask** and compare the answer with its supporting passages. Switch to हिन्दी, generate the Hindi brief, and check that the citations and page links carry over.
 
 Uploads accept PDF and UTF-8 text up to 20 MB. PDFs need selectable text. A PDF with fewer than 500 non-whitespace characters is treated as a likely scan. Upload a text export if you have one. Text uploads can use form feeds or `[[PAGE n]]` markers to preserve page breaks.
 
@@ -75,13 +54,28 @@ Uploads accept PDF and UTF-8 text up to 20 MB. PDFs need selectable text. A PDF 
 | --- | --- |
 | Clean | Removes PDF furniture before anything reads the text: SCR margin letters (A–H), page numbers, running headers and footers, digital-signature blocks and double spacing. Wrapped lines are rejoined so a case name split across lines reads as one. |
 | Extract | Reads the PDF page by page, finds supported case and statute formats with Rust regexes, and deduplicates by citation kind and normalized string. Covers SCC, SCR (including volume-less and `Suppl.`), AIR, SCC OnLine, JT, SCALE, MANU and neutral citations, case names, sections and articles, Acts cited by name, and the short forms each judgment defines ("the Act 1986", "NI Act", "the 2019 Act"). The ledger includes every detected occurrence, its page-local UTF-8 byte offsets and the surrounding text as evidence. |
-| Summarise | Sends page-marked text and the extracted ledger to the configured model for a structured English or Hindi draft. Documents over 700,000 characters are split into windows of up to 40 pages before a merge call. All windows and the merge use the server-configured model. |
-| Verify | Clears metadata absent from the first three pages and checks citations from the actual bullet text. Each citation is **verified** (it appears in the judgment), **needs review** (a near-identical case name or reporter citation appears, such as a misspelling or a one-digit difference; the closest source citation and its pages are shown), or **invented** (nothing like it appears). Statutes, Acts and articles are never "near": a different section, year or Act is invented. Statute and article checks require a matching number and law within 500 characters, or a mention the ledger already tied to that law through a defined short form. Invented citations stay visible. Verified citations link to Indian Kanoon search. |
-| Find more | **Find more with AI** asks the model for citations the patterns missed (short case names, rules, notifications, sections without an Act name). Nothing it returns is trusted: a suggestion must resemble a citation and match a contiguous span of the judgment with its punctuation preserved. Each match carries the page and surrounding text as evidence. Suggestions already in the ledger are counted as duplicates, and the rest are listed as rejected (`POST /api/judgments/{id}/suggest`). |
-| Check | **Check a citation** sends any pasted text through the same verifier, with no model call (`POST /api/judgments/{id}/check` with `{"text": "…"}`). Use it to test a citation, or to show that one the judgment never cites is rejected. |
-| Retrieve | Uses Okapi BM25 to attach the closest source sentence to each bullet. Scores below 0.15 are labelled weak. Questions send only six retrieved passages; for questions about the outcome or the precedents relied on, up to three of them are the closing passages or passages that contain a cited case. The date and bench may come from the last two pages, where neutral-citation judgments put the signatures. NyayaBrief withholds answers marked unsupported by the model or containing invalid passage IDs or invented citations. |
+| Summarise | Sends page-marked text and the citation ledger for an English draft. Documents over 700,000 characters are split into windows of up to 40 pages before a merge call. Hindi generation translates the checked English bullets and keeps their citation strings and source passages. |
+| Verify | Checks each citation in the bullet text and labels it **Verified**, **Needs review**, or **Absent from source**. The audit links to exact occurrences and shows the closest source passage for near matches. Statutes, Acts and articles require an exact match. The title and court come from the first three pages. The date and bench can also come from the last two pages. |
+| Find more | **Find more with AI** proposes citations the patterns missed. Each accepted suggestion must match a contiguous source span with the original punctuation. Accepted entries join the session ledger and become available in the checker and exact citation lookups. |
+| Retrieve | Uses Okapi BM25 to attach source passages to bullets. Questions about orders and precedents prioritise the closing directions and judicial discussion of cited cases. Exact citation lookups return the source passage locally. Other questions send up to six excerpts to the model and require supporting passage IDs. Answers with absent or near-match citations are withheld. |
 
-The header shows unique ledger citations, and the unique citations in the brief that are verified, need review, or are invented. Answers are withheld if they contain a citation that is invented or only nearly matches. BM25 measures shared words, so Hindi prose against English source text can produce weak matches. Sessions live in memory until the server restarts.
+Identical uploads reuse the parsed judgment and completed briefs while cached. Concurrent brief requests for the same document, model and language share one generation job. The cache is bounded and expires after 30 minutes of inactivity. The source reader highlights cleaned-text spans using page-local UTF-8 offsets.
+
+### Evaluation
+
+```zsh
+cargo run --release -- --benchmark 12
+cargo run --release -- --benchmark-retrieval
+cargo run --release -- eval fixtures/test-pdfs
+```
+
+The first command reports p50 and p95 server-side processing times for all 10 bundled PDFs, including repeat uploads. The second checks the top six passages for 24 labelled answerable questions. The last command reports offline citation coverage and verification on the bundled PDFs. [Detailed citation evaluation](docs/evaluation/r8-coverage-and-summary-check.md)
+
+Set `NYAYABRIEF_PROFILE=1` to print stage timings and details on retrieval misses.
+
+In a 12-run release benchmark on the development Mac, p95 ledger processing was 57–255 ms for the 15–40 page fixtures and under 5 ms for repeat uploads across all 10 PDFs. These timings exclude HTTP upload and browser rendering. The top six passages contained all labelled evidence for 24 of 24 answerable questions.
+
+With an OpenAI API key, `--benchmark-negatives` evaluates withholding on six unsupported questions and `--benchmark-models 3` compares full and compact summary inputs. These commands make live API calls. Full context remains the default while the compact prompts are evaluated.
 
 ### NLP course mapping
 
@@ -95,4 +89,4 @@ The header shows unique ledger citations, and the unique citations in the brief 
 
 ### Scope and privacy
 
-NyayaBrief is for study purposes only. Verification checks recognized citation formats against the uploaded judgment. Read the cited passages and the original judgment to assess what the court held. Use public judgments only. Briefs and citation suggestions send extracted judgment text to OpenAI. Follow-up questions send the question and retrieved passages to that provider.
+NyayaBrief is for study purposes only. Use public judgments and read the cited passages in the original judgment to assess what the court held. English briefs and citation suggestions send extracted judgment text to OpenAI. Hindi translation sends the checked English brief. Follow-up questions send the question and retrieved passages.

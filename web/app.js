@@ -1,53 +1,72 @@
-const chooseFile = document.querySelector("#choose-file");
-const fileInput = document.querySelector("#file-input");
-const dropZone = document.querySelector("#drop-zone");
-const fileName = document.querySelector("#file-name");
-const fileDetails = document.querySelector("#file-details");
-const uploadStatus = document.querySelector("#upload-status");
-const ledgerList = document.querySelector("#ledger-list");
-const ledgerMessage = document.querySelector("#ledger-message");
-const metrics = document.querySelector("#metrics");
-const sourceCount = document.querySelector("#source-count");
-const usedCount = document.querySelector("#used-count");
-const inventedCount = document.querySelector("#invented-count");
-const reviewCount = document.querySelector("#review-count");
-const suggestButton = document.querySelector("#suggest-button");
-const suggestHint = document.querySelector("#suggest-hint");
-const suggestStatus = document.querySelector("#suggest-status");
-const rejectedSuggestions = document.querySelector("#rejected-suggestions");
-const rejectedSummary = document.querySelector("#rejected-summary");
-const rejectedList = document.querySelector("#rejected-list");
-const checker = document.querySelector("#checker");
-const checkForm = document.querySelector("#check-form");
-const checkInput = document.querySelector("#check-input");
-const checkButton = document.querySelector("#check-button");
-const checkStatus = document.querySelector("#check-status");
-const checkResults = document.querySelector("#check-results");
+const $ = selector => document.querySelector(selector);
+const chooseFile = $("#choose-file");
+const fileInput = $("#file-input");
+const dropZone = $("#drop-zone");
+const fileName = $("#file-name");
+const fileDetails = $("#file-details");
+const uploadStatus = $("#upload-status");
+const aiStatus = $("#ai-status");
 const languageButtons = [...document.querySelectorAll("[data-language]")];
-const briefStatus = document.querySelector("#brief-status");
-const briefResults = document.querySelector("#brief-results");
-const retryBrief = document.querySelector("#retry-brief");
-const questionSection = document.querySelector("#questions");
-const questionForm = document.querySelector("#question-form");
-const questionInput = document.querySelector("#question-input");
-const askButton = document.querySelector("#ask-button");
-const questionStatus = document.querySelector("#question-status");
-const questionResults = document.querySelector("#question-results");
+const workspace = $("#workspace");
+const tabs = [...document.querySelectorAll("[data-view]")];
+const mobile = matchMedia("(max-width: 760px)");
+
+const briefStatus = $("#brief-status");
+const briefTimer = $("#brief-timer");
+const briefResults = $("#brief-results");
+const briefVerdict = $("#brief-verdict");
+const generateBrief = $("#generate-brief");
+const printBrief = $("#print-brief");
+const ledgerList = $("#ledger-list");
+const ledgerMessage = $("#ledger-message");
+const ledgerFilter = $("#ledger-filter");
+const pageFilter = $("#page-filter");
+const kindFilters = $("#kind-filters");
+const auditFilters = $("#audit-filters");
+const ledgerViews = [...document.querySelectorAll("[data-ledger-view]")];
+const suggestButton = $("#suggest-button");
+const suggestStatus = $("#suggest-status");
+const rejectedSuggestions = $("#rejected-suggestions");
+
+const questionForm = $("#question-form");
+const questionInput = $("#question-input");
+const askButton = $("#ask-button");
+const questionStatus = $("#question-status");
+const questionResults = $("#question-results");
+const checkForm = $("#check-form");
+const checkInput = $("#check-input");
+const checkButton = $("#check-button");
+const checkStatus = $("#check-status");
+const checkResults = $("#check-results");
+
+const sourcePanel = $("#source-panel");
+const sourceEmpty = $("#source-empty");
+const sourceStatus = $("#source-status");
+const sourceScroll = $("#source-scroll");
+const sourceBody = $("#source-body");
+const previousPage = $("#previous-page");
+const nextPage = $("#next-page");
+const openPdf = $("#open-pdf");
 
 const fileLimit = 20 * 1024 * 1024;
+const fileHint = "PDF or UTF-8 text · up to 20 MB";
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const numbers = new Intl.NumberFormat();
+const sectionKeys = ["facts", "issues", "arguments", "decision", "reasoning"];
 const kindLabels = {
   reporter: "Reporter", neutral: "Neutral citation", manu: "MANU identifier",
-  party: "Case name", statute: "Statute", act: "Act", article: "Constitution", court_rule: "Court rule",
-  case_number: "Case number",
+  party: "Case name", statute: "Statute", act: "Act", article: "Constitution",
+  court_rule: "Court rule", case_number: "Case number", other: "Other citation",
 };
+const caseKinds = new Set(["reporter", "neutral", "manu", "party", "case_number"]);
+const statuteKinds = new Set(["statute", "act", "article"]);
+const citationStatuses = { verified: "Verified", review: "Needs review", invented: "Absent from source" };
 const labels = {
   en: {
     facts: "Facts", issues: "Issues", arguments: "Arguments", decision: "Decision", reasoning: "Reasoning",
     petitioner: "Petitioner / appellant", respondent: "Respondent", empty: "No points in the brief.",
-    source: "Source", weak: "Weak match", invented: "Invented",
+    source: "Source", weak: "Weak match", invented: "Absent from source",
     review: "Needs review", closest: "Closest in judgment",
   },
   hi: {
@@ -59,14 +78,27 @@ const labels = {
 };
 
 const state = {
+  aiAvailable: false,
   judgment: null,
+  pdfUrl: null,
   language: "en",
+  ledger: [],
+  ledgerView: "source",
+  kind: "all",
+  auditFilter: "all",
   briefs: new Map(),
+  visibleBrief: null,
+  auditRows: [],
+  pages: new Map(),
+  openPage: null,
+  sourceOpener: null,
   upload: null,
   summary: null,
+  timer: null,
+  source: null,
   question: null,
+  check: null,
   suggest: null,
-  aiFound: 0,
 };
 
 function node(tag, className, text) {
@@ -81,21 +113,51 @@ function setStatus(element, message, status = "") {
   element.dataset.state = status;
 }
 
-async function api(path, options) {
+async function api(path, options, format = "json") {
   const response = await fetch(path, options);
-  const body = await response.json().catch(() => null);
   if (!response.ok) {
+    const body = await response.json().catch(() => null);
     const fallback = response.status === 413 ? "The maximum file size is 20 MB." : "The request could not be completed. Try again.";
     throw new Error(body?.error || fallback);
   }
+  if (response.status === 204) return null;
+  if (format === "text") return response.text();
+  const body = await response.json().catch(() => null);
   if (!body) throw new Error("The server returned a response NyayaBrief could not read.");
   return body;
 }
 
-function kanoonLink(text, url, className, citation = text) {
-  if (!url?.startsWith("https://indiankanoon.org/search/?formInput=")) {
-    return document.createTextNode(text);
+function judgmentPath(action) {
+  return `/api/judgments/${state.judgment.id}/${action}`;
+}
+
+function postJson(value, signal) {
+  return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value), signal };
+}
+
+function modelCaption(result) {
+  return result.model ? `OpenAI · ${result.model.id}` : "";
+}
+
+async function loadAiAvailability() {
+  try {
+    const models = await api("/api/models", { cache: "no-store" });
+    state.aiAvailable = Boolean(models.openai);
+    setStatus(aiStatus, state.aiAvailable ? "" : "Add OPENAI_API_KEY in .env and restart to enable AI features.");
+  } catch {
+    setStatus(aiStatus, "AI availability could not be checked. Refresh to try again.", "error");
   }
+  if (state.judgment) {
+    renderLedger();
+    if (!state.question && questionResults.hidden) {
+      setStatus(questionStatus, state.aiAvailable ? "" : "Paste an exact citation to find its source.");
+    }
+    void loadBrief();
+  }
+}
+
+function kanoonLink(text, url, className = "source-link", citation = text) {
+  if (!url?.startsWith("https://indiankanoon.org/search/?formInput=")) return document.createTextNode(text);
   const link = node("a", className, text);
   link.href = url;
   link.target = "_blank";
@@ -104,75 +166,164 @@ function kanoonLink(text, url, className, citation = text) {
   return link;
 }
 
-function setCounts(stats) {
-  metrics.hidden = !state.judgment;
-  sourceCount.textContent = state.judgment ? numbers.format(state.judgment.citations.length + state.aiFound) : "—";
-  usedCount.textContent = stats ? numbers.format(stats.used_in_brief) : "—";
-  inventedCount.textContent = stats ? numbers.format(stats.invented) : "—";
-  inventedCount.classList.toggle("has-invented", Boolean(stats?.invented));
-  reviewCount.textContent = stats ? numbers.format(stats.review ?? 0) : "—";
-  reviewCount.classList.toggle("has-review", Boolean(stats?.review));
+function sourceLink(text, page, range) {
+  if (!page) return document.createTextNode(text);
+  const button = node("button", "source-link", text);
+  button.type = "button";
+  button.addEventListener("click", () => void openPage(page, range, button));
+  return button;
 }
 
-function renderLedger(citations) {
-  ledgerList.replaceChildren();
-  ledgerList.hidden = citations.length === 0;
-  ledgerMessage.hidden = citations.length > 0;
-  ledgerMessage.textContent = "No citations in the supported formats were found in this judgment.";
-  const rows = document.createDocumentFragment();
-  for (const citation of citations) {
-    const raw = citation.raw.replace(/\s+/g, " ").trim();
-    const row = node("li", "ledger-item");
-    const meta = node("div", "ledger-meta");
-    const pageLabel = citation.pages.length === 1 ? "p." : "pp.";
-    meta.append(
-      node("span", "ledger-pages", `${kindLabels[citation.kind] || "Citation"} · ${pageLabel} ${citation.pages.join(", ")}`),
-      kanoonLink("Kanoon ↗", citation.kanoon_url, "ledger-link", raw),
-    );
-    row.append(node("p", "ledger-citation", raw), meta);
-    if (citation.context) {
-      const evidence = node("details", "evidence");
-      evidence.append(node("summary", "", `Source · p. ${citation.pages[0]}`), node("blockquote", "", citation.context));
-      row.append(evidence);
-    }
-    rows.append(row);
+function occurrenceFor(span) {
+  return span.source ?? state.ledger.find(citation => citation.id === span.source_id)?.occurrences[0];
+}
+
+function citedText(text, span) {
+  const source = occurrenceFor(span);
+  return source ? sourceLink(text, source.page, source) : kanoonLink(text, span.kanoon_url);
+}
+
+function showSource() {
+  if (mobile.matches) sourcePanel.showModal();
+  else sourcePanel.show();
+}
+
+function renderSource(text, range) {
+  const bytes = encoder.encode(text);
+  const start = range?.byte_start;
+  const end = range?.byte_end;
+  sourceScroll.scrollTop = 0;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > bytes.length) {
+    sourceBody.textContent = text;
+    return;
   }
-  ledgerList.append(rows);
+  const highlight = node("mark", "source-highlight", decoder.decode(bytes.subarray(start, end)));
+  sourceBody.replaceChildren(
+    decoder.decode(bytes.subarray(0, start)),
+    highlight,
+    decoder.decode(bytes.subarray(end)),
+  );
+  sourceScroll.scrollTop += highlight.getBoundingClientRect().top - sourceScroll.getBoundingClientRect().top - 24;
+}
+
+async function openPage(page, range, opener) {
+  if (!state.judgment || page < 1 || page > state.judgment.page_count) return;
+  if (opener) state.sourceOpener = opener;
+  state.source?.abort();
+  state.source = null;
+  state.openPage = page;
+  sourceEmpty.hidden = true;
+  if (!sourcePanel.open) showSource();
+  $("#source-page").textContent = `Page ${page} of ${state.judgment.page_count}`;
+  previousPage.disabled = page <= 1;
+  nextPage.disabled = page >= state.judgment.page_count;
+  openPdf.hidden = !state.pdfUrl;
+  if (state.pdfUrl) openPdf.href = `${state.pdfUrl}#page=${page}`;
+
+  if (state.pages.has(page)) {
+    setStatus(sourceStatus, "");
+    renderSource(state.pages.get(page), range);
+    return;
+  }
+  const controller = new AbortController();
+  state.source = controller;
+  sourceBody.replaceChildren();
+  setStatus(sourceStatus, "Opening source page…", "busy");
+  try {
+    const text = await api(judgmentPath(`pages/${page}`), { signal: controller.signal }, "text");
+    if (state.source !== controller || !sourcePanel.open) return;
+    state.pages.set(page, text);
+    setStatus(sourceStatus, text.trim() ? "" : "This page has no extracted text.");
+    renderSource(text, range);
+  } catch (error) {
+    if (state.source === controller && error.name !== "AbortError") setStatus(sourceStatus, error.message, "error");
+  } finally {
+    if (state.source === controller) state.source = null;
+  }
+}
+
+function selectView(view) {
+  for (const tab of tabs) {
+    const active = tab.dataset.view === view;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    $(`#${tab.getAttribute("aria-controls")}`).hidden = !active;
+  }
+}
+
+function selectAskMode(mode, focus) {
+  const isQuestion = mode === "question";
+  $("#question-tool").hidden = !isQuestion;
+  $("#check-tool").hidden = isQuestion;
+  for (const button of document.querySelectorAll(".ask-modes [data-ask-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.askMode === mode));
+  }
+  if (focus) (isQuestion ? questionInput : checkInput).focus();
+}
+
+function spansOf(checked) {
+  return Object.keys(citationStatuses).flatMap(status => checked[status].map(span => ({ ...span, status })));
+}
+
+function statusBadge(status) {
+  return node("span", `check-badge badge-${status}`, citationStatuses[status]);
+}
+
+function closestNote(span, label) {
+  const closest = span.closest;
+  if (!closest) return null;
+  const citation = state.ledger.find(entry => entry.id === closest.source_id);
+  const occurrence = citation?.occurrences[0];
+  const note = node("span", "closest-note", `${label} · `);
+  note.append(sourceLink(`${closest.raw} (p. ${closest.pages.join(", ")})`, closest.pages[0], occurrence));
+  return note;
 }
 
 function renderCitationText(bullet, copy, className = "bullet-text") {
   const paragraph = node("p", className);
-  const flagged = bullet.invented.map(span => ({ ...span, status: "invented" }))
-    .concat((bullet.review || []).map(span => ({ ...span, status: "review" })));
-  const overlaps = span => flagged.some(flag => span.byte_start < flag.byte_end && flag.byte_start < span.byte_end);
-  const spans = flagged.concat(bullet.verified.filter(span => !overlaps(span)));
-  if (spans.length === 0) {
-    paragraph.textContent = bullet.text;
-    return paragraph;
-  }
-
+  const spans = spansOf(bullet);
+  const flagged = spans.filter(span => span.status !== "verified");
+  const selected = spans.filter(span => span.status !== "verified" ||
+    !flagged.some(flag => span.byte_start < flag.byte_end && flag.byte_start < span.byte_end));
   const bytes = encoder.encode(bullet.text);
   let offset = 0;
-  spans.sort((left, right) => left.byte_start - right.byte_start || right.byte_end - left.byte_end);
-  for (const span of spans) {
+  selected.sort((left, right) => left.byte_start - right.byte_start || right.byte_end - left.byte_end);
+  for (const span of selected) {
     if (span.byte_start < offset || span.byte_end > bytes.length) continue;
     paragraph.append(decoder.decode(bytes.subarray(offset, span.byte_start)));
     const raw = decoder.decode(bytes.subarray(span.byte_start, span.byte_end));
-    if (span.status === "invented") {
-      paragraph.append(node("mark", "invented-mark", raw), node("span", "inline-flag", copy.invented));
-    } else if (span.status === "review") {
-      const mark = node("mark", "review-mark", raw);
-      const closest = span.closest ? `${copy.closest}: ${span.closest.raw} (p. ${span.closest.pages.join(", ")})` : "";
-      mark.title = closest;
-      paragraph.append(mark, node("span", "inline-flag review-flag", copy.review));
-      if (closest) paragraph.append(node("span", "closest-note", ` (${closest})`));
+    if (span.status === "verified") {
+      paragraph.append(citedText(raw, span));
     } else {
-      paragraph.append(kanoonLink(raw, span.kanoon_url, "verified-citation"));
+      const flag = span.status === "review" ? "inline-flag review-flag" : "inline-flag";
+      paragraph.append(node("mark", `${span.status}-mark`, raw), node("span", flag, copy[span.status]));
+      const closest = closestNote(span, copy.closest);
+      if (closest) paragraph.append(" ", closest);
     }
     offset = span.byte_end;
   }
   paragraph.append(decoder.decode(bytes.subarray(offset)));
   return paragraph;
+}
+
+function renderCounts() {
+  const stats = state.visibleBrief?.stats;
+  $("#source-count").textContent = numbers.format(state.ledger.length);
+  $("#used-count").textContent = stats ? numbers.format(stats.used_in_brief) : "—";
+  const absent = $("#invented-count");
+  absent.textContent = stats ? numbers.format(stats.invented) : "—";
+  absent.classList.toggle("has-invented", Boolean(stats?.invented));
+  const review = $("#review-count");
+  review.textContent = stats ? numbers.format(stats.review) : "—";
+  review.classList.toggle("has-review", Boolean(stats?.review));
+  briefVerdict.hidden = !stats;
+  if (!stats) return;
+
+  const verdict = stats.invented
+    ? `${numbers.format(stats.invented)} ${stats.invented === 1 ? "citation" : "citations"} absent from source`
+    : "No invented citations";
+  briefVerdict.textContent = stats.review ? `${verdict} · ${numbers.format(stats.review)} need review` : verdict;
+  briefVerdict.dataset.state = stats.invented ? "invented" : stats.review ? "review" : "verified";
 }
 
 function bulletList(bullets, copy) {
@@ -182,11 +333,11 @@ function bulletList(bullets, copy) {
     const item = node("li");
     item.append(renderCitationText(bullet, copy));
     if (bullet.evidence) {
-      const details = node("details", "evidence");
-      const summary = node("summary", "", `${copy.source} · p. ${bullet.evidence.page}`);
-      if (bullet.grounding === "weak") summary.append(node("span", "evidence-tag", copy.weak));
-      details.append(summary, node("blockquote", "", bullet.evidence.text));
-      item.append(details);
+      const source = node("div", "bullet-source");
+      const passage = bullet.evidence;
+      source.append(sourceLink(`${copy.source} · p. ${passage.page}`, passage.page, passage));
+      if (bullet.grounding === "weak") source.append(node("span", "", copy.weak));
+      item.append(source);
     }
     list.append(item);
   }
@@ -194,21 +345,36 @@ function bulletList(bullets, copy) {
 }
 
 function renderBrief(brief, language) {
-  const copy = labels[language];
-  briefResults.replaceChildren();
-  briefResults.lang = language;
-  if (brief.case_title || brief.court || brief.date || brief.bench) {
-    const heading = node("header", "case-heading");
-    if (brief.case_title) heading.append(node("h3", "", brief.case_title));
-    const metadata = [brief.court, brief.date, brief.bench].filter(Boolean);
-    if (metadata.length) {
-      const list = node("ul", "case-meta");
-      for (const field of metadata) list.append(node("li", "", field));
-      heading.append(list);
+  state.visibleBrief = brief;
+  const audit = new Map();
+  for (const key of sectionKeys) {
+    for (const bullet of brief[key]) {
+      for (const span of spansOf(bullet)) {
+        const id = `${span.status}:${span.kind}:${searchText(span.raw)}`;
+        if (!audit.has(id)) audit.set(id, span);
+      }
     }
-    briefResults.append(heading);
   }
-  for (const key of ["facts", "issues", "arguments", "decision", "reasoning"]) {
+  state.auditRows = [...audit.values()];
+  const copy = labels[language];
+  const heading = node("header", "case-heading");
+  heading.append(node("p", "brief-model", modelCaption(brief)));
+  if (brief.case_title) {
+    const title = node("h3");
+    title.append(sourceLink(brief.case_title, brief.metadata_pages?.case_title));
+    heading.append(title);
+  }
+  const metadata = node("ul", "case-meta");
+  for (const key of ["court", "date", "bench"]) {
+    if (!brief[key]) continue;
+    const item = node("li");
+    item.append(sourceLink(brief[key], brief.metadata_pages?.[key]));
+    metadata.append(item);
+  }
+  if (metadata.children.length) heading.append(metadata);
+  briefResults.replaceChildren(heading);
+  briefResults.lang = language;
+  for (const key of sectionKeys) {
     const section = node("section", "brief-section");
     section.append(node("h3", "", copy[key]));
     if (key === "arguments" && brief.arguments.length) {
@@ -222,188 +388,354 @@ function renderBrief(brief, language) {
     briefResults.append(section);
   }
   briefResults.hidden = false;
-  setCounts(brief.stats);
+  printBrief.hidden = false;
+  setStatus(briefStatus, "");
+  renderCounts();
+  if (state.ledgerView === "audit") renderLedger();
 }
 
-function updateLanguages() {
-  for (const button of languageButtons) {
-    button.disabled = !state.judgment;
-    button.setAttribute("aria-pressed", String(button.dataset.language === state.language));
-  }
-}
-
-async function loadBrief(language = state.language) {
-  if (!state.judgment) return;
-  state.language = language;
-  updateLanguages();
+function stopBriefRequest() {
   state.summary?.abort();
   state.summary = null;
-  retryBrief.hidden = true;
+  clearInterval(state.timer);
+  state.timer = null;
+  briefTimer.textContent = "";
+  delete briefResults.dataset.stale;
+}
+
+async function loadBrief(generate = false) {
+  stopBriefRequest();
+  generateBrief.hidden = true;
+  for (const button of languageButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.language === state.language));
+  }
+  if (!state.judgment) return;
+  if (!state.aiAvailable) {
+    setStatus(briefStatus, "The citation ledger and checker are ready. Configure OpenAI to generate a brief.");
+    return;
+  }
+  const language = state.language;
   const cached = state.briefs.get(language);
   if (cached) {
-    setStatus(briefStatus, "");
     renderBrief(cached, language);
     return;
   }
 
   const controller = new AbortController();
   state.summary = controller;
-  briefResults.hidden = true;
-  setCounts(null);
-  const writing = language === "hi" ? "Writing and checking the Hindi brief…" : "Writing and checking the brief…";
-  setStatus(briefStatus, writing, "busy");
+  const title = language === "hi" ? "Hindi" : "English";
+  const previous = state.visibleBrief ? " Showing the previous brief." : "";
+  if (generate) {
+    setStatus(briefStatus, `Writing and checking the ${title} brief…${previous}`, "busy");
+    if (state.visibleBrief) briefResults.dataset.stale = "true";
+    const started = performance.now();
+    const updateTime = () => { briefTimer.textContent = `${Math.floor((performance.now() - started) / 1000)}s`; };
+    updateTime();
+    state.timer = setInterval(updateTime, 1000);
+  } else {
+    setStatus(briefStatus, `Checking for a saved ${title} brief…`, "busy");
+  }
+  generateBrief.textContent = "Generate brief";
   try {
-    const params = new URLSearchParams({ lang: language });
-    const brief = await api(`/api/judgments/${state.judgment.id}/summarise?${params}`, { method: "POST", signal: controller.signal });
+    const query = new URLSearchParams({ lang: language });
+    const brief = await api(judgmentPath(`summarise?${query}`), {
+      method: generate ? "POST" : "GET", signal: controller.signal, cache: "no-store",
+    });
     if (state.summary !== controller) return;
-    state.briefs.set(language, brief);
-    renderBrief(brief, language);
-    setStatus(briefStatus, "");
+    if (brief) {
+      state.briefs.set(language, brief);
+      renderBrief(brief, language);
+    } else {
+      setStatus(briefStatus, state.visibleBrief
+        ? `Generate the ${title} brief for this selection.${previous}`
+        : `Ready to generate the ${title} brief.`);
+      generateBrief.hidden = false;
+    }
   } catch (error) {
     if (state.summary !== controller || error.name === "AbortError") return;
-    setStatus(briefStatus, error.message, "error");
-    retryBrief.hidden = false;
+    setStatus(briefStatus, error.message + previous, "error");
+    generateBrief.textContent = "Retry brief";
+    generateBrief.hidden = false;
   } finally {
-    if (state.summary === controller) state.summary = null;
+    if (state.summary === controller) stopBriefRequest();
   }
+}
+
+function searchText(text) {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function kindGroup(kind) {
+  if (caseKinds.has(kind)) return "cases";
+  if (statuteKinds.has(kind)) return "statutes";
+  return "other";
+}
+
+function addFilters(container, options, select) {
+  for (const [key, label] of Object.entries(options)) {
+    const chip = node("button", "chip");
+    chip.type = "button";
+    chip.dataset.filter = key;
+    chip.dataset.label = label;
+    chip.addEventListener("click", () => {
+      select(key);
+      renderLedger();
+    });
+    container.append(chip);
+  }
+}
+
+function updateFilters(container, rows, selected, group) {
+  const counts = new Map();
+  for (const row of rows) {
+    const key = group(row);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const chip of container.children) {
+    const key = chip.dataset.filter;
+    chip.textContent = `${chip.dataset.label} (${numbers.format(key === "all" ? rows.length : counts.get(key) || 0)})`;
+    chip.setAttribute("aria-pressed", String(selected === key));
+  }
+}
+
+function renderLedgerRow(citation, page) {
+  const row = node("li", "ledger-item");
+  const occurrences = citation.occurrences.filter(hit => !page || hit.page === page);
+  const first = occurrences[0];
+  const title = node("p", "citation-title");
+  title.append(sourceLink(citation.raw.replace(/\s+/g, " "), first?.page, first));
+  if (citation.suggested) title.append(node("span", "check-badge badge-verified", "Found with AI"));
+  const meta = node("div", "ledger-meta");
+  const pageLinks = node("span", "page-links");
+  pageLinks.append(kindLabels[citation.kind] || "Citation");
+  const perPage = new Map();
+  for (const occurrence of occurrences) {
+    if (!perPage.has(occurrence.page)) perPage.set(occurrence.page, occurrence);
+  }
+  for (const [number, occurrence] of perPage) pageLinks.append(sourceLink(`p. ${number}`, number, occurrence));
+  meta.append(pageLinks, kanoonLink("Kanoon ↗", citation.kanoon_url, "source-link", citation.raw));
+  row.append(title, meta);
+  if (first) row.append(node("blockquote", "excerpt", first.context));
+  if (occurrences.length > 1) {
+    const details = node("details", "occurrences");
+    details.append(node("summary", "", `More occurrences (${occurrences.length - 1})`));
+    const list = node("ol");
+    for (const occurrence of occurrences.slice(1)) {
+      const item = node("li");
+      item.append(sourceLink(`p. ${occurrence.page}`, occurrence.page, occurrence), node("blockquote", "excerpt", occurrence.context));
+      list.append(item);
+    }
+    details.append(list);
+    row.append(details);
+  }
+  return row;
+}
+
+function renderStatusRow(span, className) {
+  const row = node("li", className);
+  const title = node("p", "citation-title");
+  title.append(statusBadge(span.status), span.status === "verified" ? citedText(span.raw, span) : document.createTextNode(span.raw));
+  row.append(title);
+  const direct = span.status === "verified" ? occurrenceFor(span) : null;
+  const closest = closestNote(span, "Closest in judgment");
+  if (closest) row.append(closest);
+  const source = direct ?? state.ledger.find(entry => entry.id === span.closest?.source_id)?.occurrences[0];
+  if (source) {
+    const excerpt = node("blockquote", "excerpt");
+    excerpt.append(sourceLink(`p. ${source.page}`, source.page, source), " · ", source.context);
+    row.append(excerpt);
+  }
+  return row;
+}
+
+function renderLedger() {
+  const audit = state.ledgerView === "audit";
+  for (const button of ledgerViews) button.setAttribute("aria-pressed", String(button.dataset.ledgerView === state.ledgerView));
+  $("#source-filters").hidden = audit;
+  auditFilters.hidden = !audit;
+  suggestButton.hidden = audit || !state.aiAvailable;
+  suggestButton.disabled = Boolean(state.suggest);
+  suggestStatus.hidden = audit;
+  rejectedSuggestions.hidden = audit || !$("#rejected-list").children.length;
+
+  let rows;
+  let empty;
+  if (audit) {
+    updateFilters(auditFilters, state.auditRows, state.auditFilter, row => row.status);
+    rows = state.auditRows.filter(row => state.auditFilter === "all" || state.auditFilter === row.status)
+      .map(row => renderStatusRow(row, "ledger-item"));
+    empty = state.visibleBrief ? "No citations match this audit filter." : "Generate a brief to audit its citations.";
+  } else {
+    const text = searchText(ledgerFilter.value);
+    const page = Number(pageFilter.value);
+    const matches = state.ledger.filter(citation => searchText(citation.raw).includes(text) &&
+      (!page || citation.occurrences.some(hit => hit.page === page)));
+    updateFilters(kindFilters, matches, state.kind, row => kindGroup(row.kind));
+    rows = matches.filter(row => state.kind === "all" || state.kind === kindGroup(row.kind))
+      .map(row => renderLedgerRow(row, page));
+    empty = state.ledger.length ? "No citations match these filters." : "No citations were found in the supported formats.";
+  }
+  const fragment = document.createDocumentFragment();
+  for (const row of rows) fragment.append(row);
+  ledgerList.replaceChildren(fragment);
+  ledgerList.hidden = !rows.length;
+  ledgerMessage.hidden = Boolean(rows.length);
+  ledgerMessage.textContent = rows.length ? "" : empty;
 }
 
 function clearAnswer() {
   state.question?.abort();
   state.question = null;
   askButton.disabled = false;
+  questionResults.replaceChildren();
   questionResults.hidden = true;
-  setStatus(questionStatus, "");
+  setStatus(questionStatus, state.aiAvailable ? "" : "Paste an exact citation to find its source.");
 }
 
-async function uploadFile(file) {
-  if (!/\.(pdf|txt)$/i.test(file.name)) {
+function showJudgment(judgment, name, file) {
+  stopBriefRequest();
+  state.check?.abort();
+  state.check = null;
+  state.suggest?.abort();
+  state.suggest = null;
+  state.source?.abort();
+  state.source = null;
+  state.sourceOpener = null;
+  sourcePanel.close();
+  sourceEmpty.hidden = false;
+  state.pages.clear();
+  if (state.pdfUrl) URL.revokeObjectURL(state.pdfUrl);
+  state.pdfUrl = file && /\.pdf$/i.test(file.name) ? URL.createObjectURL(file) : null;
+  state.judgment = judgment;
+  state.ledger = judgment.citations.slice();
+  state.ledgerView = "source";
+  state.kind = "all";
+  state.auditFilter = "all";
+  state.auditRows = [];
+  state.briefs.clear();
+  state.visibleBrief = null;
+  state.language = "en";
+  fileName.textContent = name;
+  fileName.title = name;
+  fileDetails.textContent = `${numbers.format(judgment.page_count)} ${judgment.page_count === 1 ? "page" : "pages"}`;
+  chooseFile.textContent = "Replace file";
+  document.body.classList.add("has-judgment");
+  workspace.hidden = false;
+  $("#languages").hidden = false;
+  briefResults.replaceChildren();
+  briefResults.hidden = true;
+  printBrief.hidden = true;
+  ledgerFilter.value = "";
+  pageFilter.value = "";
+  pageFilter.max = judgment.page_count;
+  setStatus(suggestStatus, "");
+  $("#rejected-list").replaceChildren();
+  rejectedSuggestions.open = false;
+  questionInput.value = "";
+  clearAnswer();
+  checkInput.value = "";
+  checkButton.disabled = false;
+  checkResults.replaceChildren();
+  checkResults.hidden = true;
+  setStatus(checkStatus, "");
+  selectAskMode("question", false);
+  selectView("brief");
+  renderCounts();
+  renderLedger();
+  void loadBrief();
+}
+
+async function loadJudgment(file) {
+  if (file && !/\.(pdf|txt)$/i.test(file.name)) {
     setStatus(uploadStatus, "Choose a PDF or a UTF-8 .txt file.", "error");
     return;
   }
-  if (file.size > fileLimit) {
+  if (file?.size > fileLimit) {
     setStatus(uploadStatus, "The maximum file size is 20 MB.", "error");
     return;
   }
   state.upload?.abort();
-  state.summary?.abort();
-  clearAnswer();
   const controller = new AbortController();
   state.upload = controller;
-  state.summary = null;
-  state.judgment = null;
-  state.briefs.clear();
-  updateLanguages();
-  setCounts(null);
-  chooseFile.textContent = "Choose file";
-  fileName.textContent = file.name;
-  fileDetails.textContent = "Reading the judgment";
-  ledgerList.hidden = true;
-  ledgerMessage.hidden = false;
-  ledgerMessage.textContent = "Extracting source citations…";
-  briefResults.hidden = true;
-  retryBrief.hidden = true;
-  questionSection.hidden = true;
-  questionInput.value = "";
-  checker.hidden = true;
-  checkResults.hidden = true;
-  state.suggest?.abort();
-  state.suggest = null;
-  state.aiFound = 0;
-  suggestButton.hidden = true;
-  suggestButton.disabled = false;
-  suggestHint.hidden = true;
-  rejectedSuggestions.hidden = true;
-  setStatus(suggestStatus, "");
-  checkInput.value = "";
-  setStatus(checkStatus, "");
-  setStatus(briefStatus, "Waiting for text extraction.");
   setStatus(uploadStatus, "Extracting text and citations…", "busy");
-
-  const form = new FormData();
-  form.append("file", file);
+  let body;
+  if (file) {
+    body = new FormData();
+    body.append("file", file);
+  }
   try {
-    const judgment = await api("/api/judgments", { method: "POST", body: form, signal: controller.signal });
+    const judgment = await api(file ? "/api/judgments" : "/api/demo", {
+      method: "POST", body, signal: controller.signal,
+    });
     if (state.upload !== controller) return;
-    state.judgment = judgment;
-    const pages = judgment.page_count === 1 ? "page" : "pages";
-    fileDetails.textContent = `${numbers.format(judgment.page_count)} ${pages} · ${numbers.format(judgment.char_count)} characters`;
-    chooseFile.textContent = "Replace file";
+    showJudgment(judgment, file?.name || "River School v. District Board · Demo", file);
     setStatus(uploadStatus, "");
-    renderLedger(judgment.citations);
-    updateLanguages();
-    questionSection.hidden = false;
-    checker.hidden = false;
-    suggestButton.hidden = false;
-    suggestHint.hidden = false;
-    void loadBrief();
   } catch (error) {
     if (state.upload !== controller || error.name === "AbortError") return;
     setStatus(uploadStatus, error.message, "error");
-    fileDetails.textContent = "PDF or UTF-8 text · up to 20 MB";
-    ledgerMessage.textContent = "Source citations will appear here after a readable upload.";
-    setStatus(briefStatus, "Upload a judgment to start.");
+    if (!state.judgment) fileDetails.textContent = fileHint;
   } finally {
     if (state.upload === controller) state.upload = null;
   }
 }
 
+function passageList(passages) {
+  const list = node("ol", "passage-list");
+  for (const passage of passages) {
+    const item = node("li");
+    item.append(sourceLink(`p. ${passage.page}`, passage.page, passage));
+    if (passage.role === "submission") item.append(" · Counsel submission");
+    item.append(node("blockquote", "excerpt", passage.text));
+    list.append(item);
+  }
+  return list;
+}
+
 function renderAnswer(result) {
   const answer = result.withheld
-    ? node("p", "answer-text", "Not stated in this judgment.")
-    : renderCitationText({ text: result.answer, invented: [], review: [], verified: result.verified }, labels.en, "answer-text");
+    ? node("p", "answer-text", "Answer withheld for lack of source evidence.")
+    : renderCitationText({ ...result, text: result.answer }, labels.en, "answer-text");
   questionResults.replaceChildren(answer);
-  if (result.invented.length) {
-    const citations = [...new Set(result.invented.map(span => span.raw))];
-    questionResults.append(node("p", "rejected-citations", `Invented citations in the withheld answer: ${citations.join(", ")}`));
+  for (const status of ["review", "invented"]) {
+    const flags = [...new Set(result[status].map(span => span.raw))];
+    if (flags.length) questionResults.append(node("p", "closest-note", `${citationStatuses[status]} · ${flags.join(", ")}`));
   }
-  if (result.review?.length) {
-    const citations = [...new Set(result.review.map(span => span.raw))];
-    questionResults.append(node("p", "rejected-citations", `Withheld because these citations only nearly match the judgment: ${citations.join(", ")}`));
+  const used = result.passages.filter(passage => result.passage_ids.includes(passage.id));
+  if (result.model && used.length) {
+    const support = node("section", "supporting");
+    support.append(node("h3", "", "Supporting passages"), passageList(used));
+    questionResults.append(support);
+  } else if (used.length) {
+    const source = used[0];
+    questionResults.append(sourceLink(`Source · p. ${source.page}`, source.page, source));
   }
-  if (result.passages.length) {
-    const details = node("details", "passages");
+  const other = result.passages.filter(passage => !result.passage_ids.includes(passage.id));
+  if (other.length) {
+    const details = node("details", "retrieved");
     details.open = result.withheld;
-    details.append(node("summary", "", `Retrieved passages (${result.passages.length})`));
-    const list = node("ol", "passage-list");
-    for (const passage of result.passages) {
-      const item = node("li");
-      const used = result.passage_ids.includes(passage.id) ? " · Used in answer" : "";
-      const weak = passage.score < 0.15 ? " · Weak match" : "";
-      item.append(node("span", "", `p. ${passage.page}${used}${weak}`), node("blockquote", "", passage.text));
-      list.append(item);
-    }
-    details.append(list);
+    details.append(node("summary", "", `Retrieved passages (${other.length})`), passageList(other));
     questionResults.append(details);
   }
+  if (result.model) questionResults.append(node("p", "answer-model", modelCaption(result)));
   questionResults.hidden = false;
 }
 
 questionForm.addEventListener("submit", async event => {
   event.preventDefault();
-  if (!state.judgment || state.question) return;
   const question = questionInput.value.trim();
-  if (!question) {
-    setStatus(questionStatus, "Enter a question about the uploaded judgment.", "error");
-    questionInput.focus();
-    return;
-  }
+  if (!state.judgment || state.question || !question) return;
   const controller = new AbortController();
   state.question = controller;
   askButton.disabled = true;
   questionResults.hidden = true;
   setStatus(questionStatus, "Finding relevant passages…", "busy");
   try {
-    const result = await api(`/api/judgments/${state.judgment.id}/ask`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ question }), signal: controller.signal,
-    });
+    const result = await api(judgmentPath("ask"), postJson({ question }, controller.signal));
     if (state.question !== controller) return;
     setStatus(questionStatus, "");
     renderAnswer(result);
   } catch (error) {
-    if (state.question !== controller || error.name === "AbortError") return;
-    setStatus(questionStatus, error.message, "error");
+    if (state.question === controller && error.name !== "AbortError") setStatus(questionStatus, error.message, "error");
   } finally {
     if (state.question === controller) {
       state.question = null;
@@ -412,111 +744,126 @@ questionForm.addEventListener("submit", async event => {
   }
 });
 
-function renderSuggestions(report) {
-  const rows = document.createDocumentFragment();
-  for (const citation of report.found) {
-    const row = node("li", "ledger-item ai-found");
-    const meta = node("div", "ledger-meta");
-    meta.append(
-      node("span", "ledger-pages", `AI-found · matched in text · p. ${citation.page}`),
-      kanoonLink("Kanoon ↗", citation.kanoon_url, "ledger-link", citation.raw),
-    );
-    const evidence = node("details", "evidence");
-    evidence.append(node("summary", "", `Source · p. ${citation.page}`), node("blockquote", "", citation.context));
-    row.append(node("p", "ledger-citation", citation.raw), meta, evidence);
-    rows.append(row);
-  }
-  ledgerList.append(rows);
-  ledgerList.hidden = ledgerList.children.length === 0;
-  ledgerMessage.hidden = !ledgerList.hidden;
-  const parts = [`${report.found.length} new citation${report.found.length === 1 ? "" : "s"} added`];
-  if (report.duplicates) parts.push(`${report.duplicates} already in the ledger`);
-  parts.push(`${report.rejected.length} rejected`);
-  setStatus(suggestStatus, `${parts.join(" · ")}.`);
-  rejectedList.replaceChildren(...report.rejected.map(text => node("li", "", text)));
-  rejectedSummary.textContent = `Rejected AI suggestions (${report.rejected.length})`;
-  rejectedSuggestions.hidden = report.rejected.length === 0;
-}
-
-suggestButton.addEventListener("click", async () => {
-  if (!state.judgment || state.suggest) return;
+checkForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const value = checkInput.value.trim();
+  if (!state.judgment || state.check || !value) return;
   const controller = new AbortController();
-  state.suggest = controller;
-  suggestButton.disabled = true;
-  setStatus(suggestStatus, "Asking the AI for missed citations and checking each against the text…", "busy");
+  state.check = controller;
+  checkButton.disabled = true;
+  checkResults.hidden = true;
+  setStatus(checkStatus, "Checking the judgment…", "busy");
   try {
-    const report = await api(`/api/judgments/${state.judgment.id}/suggest`, {
-      method: "POST", signal: controller.signal,
-    });
-    if (state.suggest !== controller) return;
-    state.aiFound = report.found.length;
-    sourceCount.textContent = numbers.format(state.judgment.citations.length + state.aiFound);
-    renderSuggestions(report);
-    suggestButton.hidden = true;
-    suggestHint.hidden = true;
+    const result = await api(judgmentPath("check"), postJson({ text: value }, controller.signal));
+    if (state.check !== controller) return;
+    const spans = spansOf(result).sort((left, right) => left.byte_start - right.byte_start);
+    checkResults.replaceChildren(...spans.map(span => renderStatusRow(span, "check-item")));
+    checkResults.hidden = !spans.length;
+    setStatus(checkStatus, spans.length ? "" : "No citation in a supported format was found in that text.");
   } catch (error) {
-    if (state.suggest !== controller || error.name === "AbortError") return;
-    setStatus(suggestStatus, error.message, "error");
-    suggestButton.disabled = false;
+    if (state.check === controller && error.name !== "AbortError") setStatus(checkStatus, error.message, "error");
   } finally {
-    if (state.suggest === controller) state.suggest = null;
+    if (state.check === controller) {
+      state.check = null;
+      checkButton.disabled = false;
+    }
   }
 });
 
-function renderCheck(result) {
-  checkResults.replaceChildren();
-  const rows = [
-    ...result.verified.map(span => ({ span, status: "verified", label: "Verified" })),
-    ...result.review.map(span => ({ span, status: "review", label: "Needs review" })),
-    ...result.invented.map(span => ({ span, status: "invented", label: "Not in this judgment" })),
-  ].sort((left, right) => left.span.byte_start - right.span.byte_start);
-  if (!rows.length) {
-    setStatus(checkStatus, "No citation in a supported format was found in that text.", "error");
-    checkResults.hidden = true;
-    return;
+suggestButton.addEventListener("click", async () => {
+  if (!state.judgment || state.suggest || !state.aiAvailable) return;
+  const controller = new AbortController();
+  state.suggest = controller;
+  suggestButton.disabled = true;
+  setStatus(suggestStatus, "Finding missed citations and checking them against the judgment…", "busy");
+  try {
+    const report = await api(judgmentPath("suggest"), { method: "POST", signal: controller.signal });
+    if (state.suggest !== controller) return;
+    state.ledger.push(...report.found.map(citation => ({ ...citation, suggested: true })));
+    const counts = [
+      `${report.found.length} added`, `${report.duplicates} already in the ledger`, `${report.rejected.length} rejected`,
+    ];
+    const caption = modelCaption(report);
+    setStatus(suggestStatus, caption ? `${counts.join(" · ")} · ${caption}` : counts.join(" · "));
+    $("#rejected-summary").textContent = `Rejected suggestions (${report.rejected.length})`;
+    $("#rejected-list").replaceChildren(...report.rejected.map(text => node("li", "", text)));
+    renderCounts();
+    renderLedger();
+  } catch (error) {
+    if (state.suggest === controller && error.name !== "AbortError") setStatus(suggestStatus, error.message, "error");
+  } finally {
+    if (state.suggest === controller) {
+      state.suggest = null;
+      suggestButton.disabled = false;
+    }
   }
-  for (const { span, status, label } of rows) {
-    const item = node("li", `check-item check-${status}`);
-    const badge = node("span", "check-badge", label);
-    const raw = status === "verified" ? kanoonLink(span.raw, span.kanoon_url, "verified-citation") : node("span", "", span.raw);
-    item.append(badge, raw);
-    const source = span.source_id ? state.judgment.citations.find(citation => citation.id === span.source_id) : null;
-    if (source) item.append(node("p", "check-detail", `p. ${source.pages.join(", ")} · ${source.context}`));
-    if (span.closest) item.append(node("p", "check-detail", `Closest in judgment: ${span.closest.raw} (p. ${span.closest.pages.join(", ")})`));
-    checkResults.append(item);
-  }
-  setStatus(checkStatus, "");
-  checkResults.hidden = false;
+});
+
+addFilters(kindFilters, { all: "All", cases: "Cases", statutes: "Statutes", other: "Other" }, value => { state.kind = value; });
+addFilters(auditFilters, { all: "All", ...citationStatuses }, value => { state.auditFilter = value; });
+ledgerFilter.addEventListener("input", renderLedger);
+pageFilter.addEventListener("input", renderLedger);
+for (const button of ledgerViews) {
+  button.addEventListener("click", () => {
+    state.ledgerView = button.dataset.ledgerView;
+    renderLedger();
+  });
+}
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => selectView(tab.dataset.view));
+  tab.addEventListener("keydown", event => {
+    const keys = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    const next = tabs[keys[event.key]];
+    selectView(next.dataset.view);
+    next.focus();
+  });
+}
+for (const button of document.querySelectorAll("[data-ask-mode]")) {
+  button.addEventListener("click", () => {
+    if (button.hasAttribute("data-go-ask")) selectView("ask");
+    selectAskMode(button.dataset.askMode, button.hasAttribute("data-go-ask"));
+  });
+}
+for (const button of document.querySelectorAll("[data-starter]")) {
+  button.addEventListener("click", () => {
+    questionInput.value = button.dataset.starter;
+    questionInput.focus();
+  });
 }
 
-checkForm.addEventListener("submit", async event => {
-  event.preventDefault();
-  if (!state.judgment) return;
-  const text = checkInput.value.trim();
-  if (!text) {
-    setStatus(checkStatus, "Paste a citation to check.", "error");
-    checkInput.focus();
-    return;
-  }
-  checkButton.disabled = true;
-  setStatus(checkStatus, "Checking…", "busy");
-  try {
-    const result = await api(`/api/judgments/${state.judgment.id}/check`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }),
-    });
-    renderCheck(result);
-  } catch (error) {
-    setStatus(checkStatus, error.message, "error");
-  } finally {
-    checkButton.disabled = false;
-  }
+$("#close-source").addEventListener("click", () => sourcePanel.close());
+sourcePanel.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !mobile.matches) sourcePanel.close();
+});
+previousPage.addEventListener("click", () => void openPage(state.openPage - 1));
+nextPage.addEventListener("click", () => void openPage(state.openPage + 1));
+sourcePanel.addEventListener("close", () => {
+  if (sourcePanel.open) return;
+  state.source?.abort();
+  state.source = null;
+  sourceEmpty.hidden = false;
+  if (state.sourceOpener?.isConnected) state.sourceOpener.focus({ preventScroll: true });
+  state.sourceOpener = null;
+});
+mobile.addEventListener("change", () => {
+  if (!sourcePanel.open) return;
+  sourcePanel.close();
+  showSource();
 });
 
 chooseFile.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => {
-  if (fileInput.files[0]) void uploadFile(fileInput.files[0]);
+  if (fileInput.files[0]) void loadJudgment(fileInput.files[0]);
   fileInput.value = "";
 });
+$("#demo-button").addEventListener("click", () => void loadJudgment());
 dropZone.addEventListener("dragover", event => {
   if (!event.dataTransfer.types.includes("Files")) return;
   event.preventDefault();
@@ -533,12 +880,16 @@ dropZone.addEventListener("drop", event => {
   if (files.length > 1) {
     setStatus(uploadStatus, "Upload one judgment at a time.", "error");
   } else if (files.length === 1) {
-    void uploadFile(files[0]);
+    void loadJudgment(files[0]);
   }
 });
-retryBrief.addEventListener("click", () => void loadBrief());
+generateBrief.addEventListener("click", () => void loadBrief(true));
+printBrief.addEventListener("click", () => window.print());
 for (const button of languageButtons) {
   button.addEventListener("click", () => {
-    if (button.dataset.language !== state.language) void loadBrief(button.dataset.language);
+    if (button.dataset.language === state.language) return;
+    state.language = button.dataset.language;
+    void loadBrief();
   });
 }
+void loadAiAvailability();

@@ -6,7 +6,8 @@ use crate::{
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, sync::LazyLock};
+use serde_json::{Value, json};
+use std::{collections::{HashMap, HashSet}, sync::LazyLock, time::Instant};
 
 /// Ledger ids the model sometimes copies into bullet text ("… Section 23 [7]") although the
 /// prompt forbids it. One to three digits only, so a bracketed year such as "[2019]" is kept.
@@ -22,7 +23,7 @@ fn strip_placeholders(text: &str) -> String {
     ID_PLACEHOLDER.replace_all(text, "").trim().to_owned()
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Language {
     #[default]
@@ -30,16 +31,7 @@ pub(crate) enum Language {
     Hi,
 }
 
-impl Language {
-    pub(crate) fn instruction(self) -> &'static str {
-        match self {
-            Self::En => "Write bullet prose in English.",
-            Self::Hi => "Write bullet prose in Hindi using Devanagari. Copy citation strings, party names, section numbers and act names verbatim in their original script. Keep the metadata verbatim as well.",
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Metadata {
     case_title: String,
     court: String,
@@ -87,14 +79,14 @@ impl DraftBrief {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Grounding {
     Strong,
     Weak,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct CheckedBullet {
     text: String,
     citation_ids: Vec<usize>,
@@ -105,14 +97,14 @@ struct CheckedBullet {
     grounding: Grounding,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct CheckedArgument {
     side: Side,
     #[serde(flatten)]
     bullet: CheckedBullet,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Stats {
     source_citations: usize,
     used_in_brief: usize,
@@ -120,10 +112,11 @@ struct Stats {
     invented: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct BriefResponse {
     #[serde(flatten)]
     metadata: Metadata,
+    metadata_pages: MetadataPages,
     facts: Vec<CheckedBullet>,
     issues: Vec<CheckedBullet>,
     arguments: Vec<CheckedArgument>,
@@ -132,20 +125,42 @@ pub(crate) struct BriefResponse {
     stats: Stats,
 }
 
+#[derive(Clone, Serialize)]
+struct MetadataPages {
+    case_title: Option<usize>,
+    court: Option<usize>,
+    date: Option<usize>,
+    bench: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Translation {
+    translations: Vec<TranslatedBullet>,
+}
+
+#[derive(Deserialize)]
+struct TranslatedBullet {
+    id: usize,
+    text: String,
+}
+
 impl BriefResponse {
     pub(crate) fn check(judgment: &Judgment, draft: DraftBrief) -> Self {
+        let started = Instant::now();
         let mut metadata = draft.metadata;
-        let verifier = &judgment.verifier;
-        for (field, closing_allowed) in [
-            (&mut metadata.case_title, false), (&mut metadata.court, false), (&mut metadata.date, true), (&mut metadata.bench, true),
-        ] {
-            if verifier.appears_in_preamble(field) || (closing_allowed && verifier.appears_in_closing(field)) {
-                *field = field.split_whitespace().collect::<Vec<_>>().join(" ");
-            } else {
-                field.clear();
-            }
-        }
-        metadata.case_title = ROLE_LABEL.replace_all(&metadata.case_title, "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let check_field = |field: &mut String, allow_closing| {
+            let page = judgment.verifier.metadata_page(field, allow_closing);
+            *field = if page.is_some() { field.split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() };
+            page
+        };
+        let metadata_pages = MetadataPages {
+            case_title: check_field(&mut metadata.case_title, false),
+            court: check_field(&mut metadata.court, false),
+            date: check_field(&mut metadata.date, true),
+            bench: check_field(&mut metadata.bench, true),
+        };
+        metadata.case_title = ROLE_LABEL.replace_all(&metadata.case_title, "")
+            .split_whitespace().collect::<Vec<_>>().join(" ");
 
         let mut used = HashSet::<(CitationKind, String)>::new();
         let mut invented = HashSet::<(CitationKind, String)>::new();
@@ -173,8 +188,9 @@ impl BriefResponse {
             })
         };
 
-        Self {
+        let brief = Self {
             metadata,
+            metadata_pages,
             facts: draft.facts.into_iter().filter_map(&mut check).collect(),
             issues: draft.issues.into_iter().filter_map(&mut check).collect(),
             arguments: draft.arguments.into_iter().filter_map(|argument| {
@@ -188,7 +204,81 @@ impl BriefResponse {
                 review: review.len(),
                 invented: invented.len(),
             },
+        };
+        crate::benchmark::profile("verification", &json!({"language": "en", "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0}));
+        brief
+    }
+
+    fn bullets(&self) -> impl Iterator<Item = &CheckedBullet> {
+        self.facts.iter().chain(&self.issues).chain(&self.decision).chain(&self.reasoning)
+            .chain(self.arguments.iter().map(|argument| &argument.bullet))
+    }
+
+    pub(crate) fn translation_input(&self) -> Value {
+        let bullets: Vec<_> = self.bullets().enumerate().map(|(index, bullet)| {
+            let mut citations: Vec<_> = bullet.spans().map(|span| span.raw.as_str()).collect();
+            citations.sort_unstable();
+            citations.dedup();
+            json!({"id": index + 1, "text": bullet.text, "citations": citations})
+        }).collect();
+        json!({"case_heading": self.metadata.case_title, "bullets": bullets})
+    }
+
+    pub(crate) fn translate(&self, judgment: &Judgment, translation: Translation) -> Option<Self> {
+        let started = Instant::now();
+        let mut translated = self.clone();
+        let mut texts = HashMap::new();
+        for bullet in translation.translations {
+            if texts.insert(bullet.id, strip_placeholders(&bullet.text)).is_some() {
+                return None;
+            }
         }
+        let bullets = translated.facts.iter_mut().chain(&mut translated.issues)
+            .chain(&mut translated.decision).chain(&mut translated.reasoning)
+            .chain(translated.arguments.iter_mut().map(|argument| &mut argument.bullet));
+        for (index, bullet) in bullets.enumerate() {
+            bullet.use_translation(judgment, texts.remove(&(index + 1))?)?;
+        }
+        crate::benchmark::profile("verification", &json!({"language": "hi", "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0}));
+        texts.is_empty().then_some(translated)
+    }
+
+    pub(crate) fn decision_text(&self) -> String {
+        self.decision.iter().map(|bullet| bullet.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    pub(crate) fn citation_counts(&self) -> (usize, usize, usize) {
+        (self.stats.used_in_brief, self.stats.review, self.stats.invented)
+    }
+}
+
+impl CheckedBullet {
+    fn spans(&self) -> impl Iterator<Item = &CitationSpan> {
+        self.verified.iter().chain(&self.review).chain(&self.invented)
+    }
+
+    fn use_translation(&mut self, judgment: &Judgment, text: String) -> Option<()> {
+        if text.is_empty() {
+            return None;
+        }
+        // Carry the checked status and evidence across languages and rebind UTF-8
+        // offsets to the exact citation strings returned by the translator.
+        let mut used_ends = HashMap::<String, usize>::new();
+        for span in self.verified.iter_mut().chain(&mut self.review).chain(&mut self.invented) {
+            let after = used_ends.entry(span.raw.clone()).or_default();
+            let start = text[*after..].find(&span.raw)? + *after;
+            span.byte_start = start;
+            span.byte_end = start + span.raw.len();
+            *after = span.byte_end;
+        }
+        let checked = judgment.verifier.check(&judgment.pages, &text);
+        for span in checked.verified.iter().chain(&checked.review).chain(&checked.invented) {
+            if !self.spans().any(|expected| span.byte_start >= expected.byte_start && span.byte_end <= expected.byte_end) {
+                return None;
+            }
+        }
+        self.text = text;
+        Some(())
     }
 }
 
@@ -211,10 +301,21 @@ pub(crate) struct AnswerResponse {
 }
 
 impl AnswerResponse {
+    pub(crate) fn is_withheld(&self) -> bool {
+        self.withheld
+    }
+
     pub(crate) fn withhold(passages: Vec<Passage>) -> Self {
         Self {
             answer: None, withheld: true, passage_ids: Vec::new(), passages,
             verified: Vec::new(), review: Vec::new(), invented: Vec::new(),
+        }
+    }
+
+    pub(crate) fn quote(passage: Passage, verified: Vec<CitationSpan>) -> Self {
+        Self {
+            answer: Some(passage.text.clone()), withheld: false, passage_ids: vec![passage.id],
+            passages: vec![passage], verified, review: Vec::new(), invented: Vec::new(),
         }
     }
 
@@ -242,7 +343,7 @@ impl AnswerResponse {
             let texts: Vec<_> = result.passages.iter().filter(|passage| ids.contains(&passage.id))
                 .map(|passage| passage.text.as_str()).collect();
             let aliases = judgment.verifier.aliases().clone();
-            let source_ledger = crate::citations::extract_ledger_with(&texts, &aliases);
+            let source_ledger = crate::citations::extract_passage_ledger(&texts, &aliases);
             let pages: Vec<_> = texts.into_iter().map(str::to_owned).collect();
             let passage_verifier = crate::verify::Verifier::with_aliases(&pages, &source_ledger, aliases);
             let in_passages = passage_verifier.check(&pages, &answer);
