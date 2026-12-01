@@ -2,6 +2,8 @@ mod brief;
 mod citations;
 mod extract;
 mod gemini;
+mod models;
+mod openai;
 mod retrieve;
 mod session;
 mod verify;
@@ -15,11 +17,11 @@ use axum::{
     },
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use brief::{AnswerResponse, BriefResponse, Language};
 use extract::{MAX_FILE_BYTES, extract_pages};
-use gemini::{Gemini, ModelError};
+use models::{ModelChoice, ModelError, Models};
 use serde::{Deserialize, Serialize};
 use session::{Judgment, Sessions};
 use std::{path::PathBuf, sync::Arc};
@@ -32,14 +34,14 @@ const MAX_QUESTION_CHARS: usize = 2_000;
 #[derive(Clone)]
 struct AppState {
     sessions: Arc<Sessions>,
-    gemini: Gemini,
+    models: Models,
 }
 
 impl AppState {
-    fn new(gemini: Gemini) -> Self {
+    fn new(models: Models) -> Self {
         Self {
             sessions: Arc::new(Sessions::default()),
-            gemini,
+            models,
         }
     }
 
@@ -62,21 +64,29 @@ impl IntoResponse for ApiError {
 impl From<ModelError> for ApiError {
     fn from(error: ModelError) -> Self {
         match error {
-            ModelError::NotConfigured => Self(
+            ModelError::NotConfigured(ModelChoice::Auto) => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Set GEMINI_API_KEY on the server and restart NyayaBrief to generate briefs and answers.",
+                "Set GEMINI_API_KEY or OPENAI_API_KEY on the server and restart NyayaBrief to generate briefs and answers.",
+            ),
+            ModelError::NotConfigured(ModelChoice::Gemini) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Set GEMINI_API_KEY on the server and restart NyayaBrief to use Gemini.",
+            ),
+            ModelError::NotConfigured(ModelChoice::OpenAi) => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Set OPENAI_API_KEY on the server and restart NyayaBrief to use OpenAI.",
             ),
             ModelError::RateLimited => Self(
                 StatusCode::BAD_GATEWAY,
-                "Gemini is rate-limiting requests. Try again shortly.",
+                "The model provider is rate-limiting requests or its quota is exhausted. Check your API quota or try again shortly.",
             ),
             ModelError::Unavailable => Self(
                 StatusCode::BAD_GATEWAY,
-                "Gemini could not complete the request. Check the server's key, model setting and connection.",
+                "The model provider could not complete the request. Check the server's key, model setting and connection.",
             ),
             ModelError::InvalidResponse => Self(
                 StatusCode::BAD_GATEWAY,
-                "Gemini returned an incomplete response. Try again.",
+                "The model provider returned an incomplete response. Try again.",
             ),
         }
     }
@@ -157,10 +167,16 @@ async fn upload(
     Ok((StatusCode::CREATED, Json(payload)).into_response())
 }
 
+async fn model_options(State(state): State<AppState>) -> Response {
+    Json(state.models.options()).into_response()
+}
+
 #[derive(Deserialize)]
 struct BriefQuery {
     #[serde(default)]
     lang: Language,
+    #[serde(default)]
+    model: ModelChoice,
 }
 
 async fn summarise(
@@ -169,9 +185,9 @@ async fn summarise(
     query: Result<Query<BriefQuery>, QueryRejection>,
 ) -> Result<Json<BriefResponse>, ApiError> {
     let Query(query) = query
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or lang=hi."))?;
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi and model=auto, gemini or openai."))?;
     let judgment = state.judgment(id)?;
-    let draft = state.gemini.summarise(&judgment, query.lang).await?;
+    let draft = state.models.summarise(&judgment, query.lang, query.model).await?;
     let brief = tokio::task::spawn_blocking(move || BriefResponse::check(&judgment, draft))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The brief could not be checked."))?;
@@ -181,6 +197,8 @@ async fn summarise(
 #[derive(Deserialize)]
 struct Question {
     question: String,
+    #[serde(default)]
+    model: ModelChoice,
 }
 
 async fn ask(
@@ -189,7 +207,7 @@ async fn ask(
     body: Result<Json<Question>, JsonRejection>,
 ) -> Result<Json<AnswerResponse>, ApiError> {
     let Json(body) = body.map_err(|_| {
-        ApiError(StatusCode::BAD_REQUEST, "Send a JSON body with a question string.")
+        ApiError(StatusCode::BAD_REQUEST, "Send a question string and an optional model of auto, gemini or openai.")
     })?;
     let question = body.question.trim();
     if question.is_empty() || question.chars().take(MAX_QUESTION_CHARS + 1).count() > MAX_QUESTION_CHARS {
@@ -203,7 +221,7 @@ async fn ask(
     if passages.first().is_none_or(|passage| passage.score == 0.0) {
         return Ok(Json(AnswerResponse::withhold(passages)));
     }
-    let draft = state.gemini.ask(question, &passages).await?;
+    let draft = state.models.ask(question, &passages, body.model).await?;
     Ok(Json(AnswerResponse::check(&judgment, draft, passages)))
 }
 
@@ -215,6 +233,7 @@ fn router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BODY));
     Router::new()
         .merge(upload_route)
+        .route("/api/models", get(model_options))
         .route("/api/judgments/{id}/summarise", post(summarise))
         .route("/api/judgments/{id}/ask", post(ask))
         .fallback_service(ServeDir::new(web_root))
@@ -223,10 +242,10 @@ fn router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let gemini = Gemini::from_env()?;
+    let models = Models::from_env()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     println!("NyayaBrief is listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, router(AppState::new(gemini))).await?;
+    axum::serve(listener, router(AppState::new(models))).await?;
     Ok(())
 }
 

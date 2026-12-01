@@ -1,4 +1,5 @@
 use super::*;
+use crate::{gemini::Gemini, openai::OpenAi};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,23 +64,28 @@ async fn mock_gemini(
     model_envelope(&draft.to_string()).into_response()
 }
 
-#[tokio::test]
-async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let model = serve(Router::new().route("/gemini", post(mock_gemini)).with_state(Arc::clone(&requests))).await;
-    let app = serve(router(AppState::new(Gemini::with_test_endpoint(format!("{model}/gemini"))))).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+async fn upload_example(client: &reqwest::Client, app: &str) -> String {
     let boundary = "nyayabrief-test-boundary";
     let contents = include_str!("../fixtures/mini_judgment.txt");
     let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"judgment.txt\"\r\nContent-Type: text/plain\r\n\r\n{contents}\r\n--{boundary}--\r\n");
     let upload = client.post(format!("{app}/api/judgments")).header("content-type", format!("multipart/form-data; boundary={boundary}"))
         .body(body).send().await.unwrap();
     assert_eq!(upload.status(), StatusCode::CREATED);
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
     let upload: Value = upload.json().await.unwrap();
     assert_eq!(upload["page_count"], 3);
     let id = upload["id"].as_str().unwrap();
-    let judgment = format!("{app}/api/judgments/{id}");
+    format!("{app}/api/judgments/{id}")
+}
+
+#[tokio::test]
+async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let model = serve(Router::new().route("/gemini", post(mock_gemini)).with_state(Arc::clone(&requests))).await;
+    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
+    let app = serve(router(AppState::new(models))).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let judgment = upload_example(&client, &app).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
 
     for language in ["en", "hi"] {
         let brief: Value = client.post(format!("{judgment}/summarise?lang={language}")).send().await.unwrap()
@@ -113,4 +119,81 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
         assert_eq!(answer["passages"].as_array().unwrap().len(), 6);
         assert_eq!(answer["invented"].as_array().unwrap().len(), invented);
     }
+}
+
+async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Value> {
+    assert_eq!(headers["authorization"], "Bearer test-openai-key");
+    assert_eq!(request["model"], "gpt-6-luna");
+    assert_eq!(request["store"], false);
+    assert_eq!(request["reasoning"]["effort"], "low");
+    let format = &request["text"]["format"];
+    assert_eq!(format["type"], "json_schema");
+    assert_eq!(format["strict"], true);
+    assert_eq!(format["schema"]["type"], "object");
+    assert_eq!(format["schema"]["additionalProperties"], false);
+    let input: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
+
+    let draft = if format["name"] == "judgment_brief" {
+        assert_eq!(request["max_output_tokens"], 8_192);
+        assert!(input["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
+        let argument = &format["schema"]["properties"]["arguments"]["items"];
+        assert_eq!(argument["additionalProperties"], false);
+        assert_eq!(argument["properties"]["citation_ids"]["items"]["type"], "integer");
+        json!({
+            "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA",
+            "date": "12 March 2025", "bench": "Justice Unknown",
+            "facts": [{"text": "(2017) 8 SCC 746 was discussed.", "citation_ids": [99_999]}],
+            "issues": [], "arguments": [], "decision": [], "reasoning": []
+        })
+    } else {
+        assert_eq!(format["name"], "judgment_answer");
+        assert_eq!(request["max_output_tokens"], 2_048);
+        assert!(input.get("judgment").is_none());
+        assert_eq!(input["passages"].as_array().unwrap().len(), 6);
+        json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [input["passages"][0]["id"]]})
+    };
+    Json(json!({
+        "status": "completed",
+        "output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": draft.to_string()}]}
+        ]
+    }))
+}
+
+#[tokio::test]
+async fn openai_handles_briefs_and_questions_when_gemini_is_rate_limited_or_absent() {
+    let gemini_requests = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::clone(&gemini_requests);
+    let rate_limited = move || {
+        let requests = Arc::clone(&requests);
+        async move {
+            requests.fetch_add(1, Ordering::SeqCst);
+            StatusCode::TOO_MANY_REQUESTS
+        }
+    };
+    let providers = serve(Router::new().route("/gemini", post(rate_limited)).route("/openai", post(mock_openai))).await;
+    let gemini = Gemini::with_test_endpoint(format!("{providers}/gemini"));
+    let openai = OpenAi::with_test_endpoint(format!("{providers}/openai"));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    for primary in [Some(gemini), None] {
+        let models = Models::with_test_providers(primary, Some(openai.clone()));
+        let app = serve(router(AppState::new(models))).await;
+        let judgment = upload_example(&client, &app).await;
+        let brief: Value = client.post(format!("{judgment}/summarise")).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(brief["case_title"], "River School v. District Board");
+        assert_eq!(brief["bench"], "");
+        assert_eq!(brief["facts"][0]["verified"][0]["raw"], "(2017) 8 SCC 746");
+        assert_eq!(brief["stats"]["used_in_brief"], 1);
+
+        let answer: Value = client.post(format!("{judgment}/ask"))
+            .json(&json!({"question": "What did the bridge inspection find?"})).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(answer["withheld"], false);
+        assert_eq!(answer["answer"], "The inspection found loose bolts.");
+    }
+    assert_eq!(gemini_requests.load(Ordering::SeqCst), 2);
 }
