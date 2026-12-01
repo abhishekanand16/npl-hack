@@ -55,6 +55,7 @@
     <dl class="metrics" id="metrics" hidden aria-label="Citation counts" aria-live="polite">
       <div><dt>Source citations</dt><dd id="source-count">—</dd></div>
       <div><dt>Verified in brief</dt><dd id="used-count">—</dd></div>
+      <div><dt>Needs review</dt><dd id="review-count">—</dd></div>
       <div><dt>Invented in brief</dt><dd id="invented-count">—</dd></div>
     </dl>
 
@@ -90,12 +91,25 @@
           <p class="status" id="question-status" role="status" aria-live="polite"></p>
           <div id="question-results" hidden></div>
         </section>
+
+        <section class="questions checker" id="checker" aria-labelledby="checker-title" hidden>
+          <form id="check-form">
+            <label id="checker-title" for="check-input">Check a citation</label>
+            <p class="checker-hint" id="checker-hint">Paste a case name, reporter citation or section. It is matched against this judgment's text only, without AI. Try one the judgment does not cite.</p>
+            <div class="question-controls">
+              <input id="check-input" name="text" placeholder="Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225" required maxlength="2000" autocomplete="off" aria-describedby="checker-hint">
+              <button class="button button-secondary" id="check-button" type="submit">Check</button>
+            </div>
+          </form>
+          <p class="status" id="check-status" role="status" aria-live="polite"></p>
+          <ul class="check-results" id="check-results" hidden aria-label="Check results"></ul>
+        </section>
       </article>
     </div>
   </main>
 
   <footer class="shell footer" id="verification">
-    <p>For study purposes only. Detected citations are checked against the uploaded judgment alone. Evidence shows the closest text match for each point.</p>
+    <p>For study purposes only. Every citation in the brief and in answers is checked against the uploaded judgment alone: <strong>verified</strong> means it appears in the judgment, <strong>needs review</strong> means a near-identical citation appears (a misspelt case name or a one-digit difference), and <strong>invented</strong> means nothing like it appears. Finding a citation in the judgment does not show that the court applied it correctly. Evidence shows the closest text match for each point.</p>
   </footer>
 </body>
 </html>
