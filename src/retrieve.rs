@@ -13,6 +13,9 @@ const INTENT_SCORE: f64 = 0.01;
 static OUTCOME_QUESTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:order(?:ed|s)?|decid\w*|decision|held|hold|outcome|result|verdict|dispos\w*|allow\w*|dismiss\w*|relief|conclu\w*|final(?:ly)?|set\s+aside|direct\w*|ruling|ruled)\b").unwrap()
 });
+static OPERATIVE_ORDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:set\s+aside|no\s+order\s+as\s+to\s+costs|we\s+(?:allow|dismiss|direct|order)|(?:is|are|stands?|shall\s+be)\s+(?:hereby\s+)?(?:allowed|dismissed|disposed\s+of|quashed|remanded)|(?:it\s+is\s+)?ordered\s+accordingly)\b").unwrap()
+});
 static PRECEDENT_QUESTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:precedents?|relied|rel(?:y|ies|ying)|cit(?:e|ed|es|ing|ations?)|case\s+laws?|authorit\w*|judgments?\s+(?:referred|cited|relied)|referred|followed|distinguished|overruled)\b").unwrap()
 });
@@ -128,14 +131,12 @@ impl Bm25 {
     /// For those, up to half of `limit` is reserved for the closing passages or for
     /// passages that contain a cited case, ranked among themselves by BM25.
     pub(crate) fn rank_question(&self, question: &str, limit: usize, cases: &[String]) -> Vec<Passage> {
-        let scores = self.scores(question);
-        let mut ids = self.top(&scores, limit);
-        let reserved = limit / 2;
+        let mut scores = self.scores(question);
         let mut preferred: Vec<usize> = Vec::new();
         if OUTCOME_QUESTION.is_match(question) {
-            // The operative order closes the judgment; skip the final sentences (signatures, place, date).
             let end = self.sentences.len();
-            preferred.extend((end.saturating_sub(12)..end.saturating_sub(2)).rev());
+            preferred.extend((end.saturating_sub(12)..end).rev()
+                .filter(|id| OPERATIVE_ORDER.is_match(&self.sentences[*id].text)));
         }
         if PRECEDENT_QUESTION.is_match(question) && !cases.is_empty() {
             let mut citing: Vec<(usize, usize)> = self.sentences.iter().enumerate()
@@ -148,27 +149,21 @@ impl Bm25 {
             citing.sort_by(|left, right| right.1.cmp(&left.1).then(scores[right.0].total_cmp(&scores[left.0])));
             preferred.extend(citing.into_iter().map(|(id, _)| id));
         }
-        let mut added = 0;
-        for id in preferred {
-            if added == reserved {
-                break;
-            }
-            if ids.contains(&id) {
-                continue;
-            }
-            if ids.len() == limit {
-                ids.pop();
-            }
-            ids.insert(ids.len().min(limit - reserved + added), id);
-            added += 1;
-        }
-        // Passages chosen for the question's intent may share no words with it; give them a
-        // floor score so an answer may cite them.
-        let floored: Vec<f64> = scores.iter().enumerate()
-            .map(|(id, score)| if ids.contains(&id) { score.max(INTENT_SCORE) } else { *score })
+        let mut seen = HashSet::new();
+        let reserved: Vec<_> = preferred.into_iter()
+            .filter(|id| seen.insert(*id))
+            .take(limit / 2)
             .collect();
-        ids.sort_by(|left, right| floored[*right].total_cmp(&floored[*left]).then(left.cmp(right)));
-        self.passages(ids, &floored)
+        let mut ids = self.top(&scores, limit);
+        ids.retain(|id| !reserved.contains(id));
+        ids.truncate(limit - reserved.len());
+        for id in reserved {
+            // Only intent-selected passages can add support without word overlap.
+            scores[id] = scores[id].max(INTENT_SCORE);
+            ids.push(id);
+        }
+        ids.sort_by(|left, right| scores[*right].total_cmp(&scores[*left]).then(left.cmp(right)));
+        self.passages(ids, &scores)
     }
 
     fn top(&self, scores: &[f64], limit: usize) -> Vec<usize> {
@@ -240,6 +235,18 @@ mod tests {
         assert!(precedents.iter().any(|passage| passage.text.contains("Tara Sen")), "{precedents:#?}");
         let plain = index.rank_question("What were the bid amounts in the tender?", 6, &[normalize("Tara Sen v. Town Board")]);
         assert!(plain.iter().all(|passage| !passage.text.contains("Tara Sen")));
+    }
+
+    #[test]
+    fn keeps_unrelated_passages_at_zero_and_finds_an_order_at_the_end() {
+        let index = Bm25::new(&["The parties discussed the tender. The petition is allowed.".to_owned()]);
+        let unrelated = index.rank_question("How many zebras?", 6, &[]);
+        assert!(unrelated.iter().all(|passage| passage.score == 0.0));
+
+        let outcome = index.rank_question("What was the final outcome?", 6, &[]);
+        assert_eq!(outcome[0].text, "The petition is allowed.");
+        assert!(outcome[0].score > 0.0);
+        assert_eq!(outcome[1].score, 0.0);
     }
 
     #[test]
