@@ -13,6 +13,11 @@ use std::{collections::HashSet, sync::LazyLock};
 static ID_PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Zs}\t]*\[[0-9]{1,3}(?:\s*,\s*[0-9]{1,3})*\]").unwrap());
 
+/// Party role labels copied into a case title: "AMIT NEHRA & ANR. …APPELLANT(S) VERSUS …".
+static ROLE_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s*(?:[.…·_]{2,}|…)\s*(?:appellants?|petitioners?|respondents?|applicants?|plaintiffs?|defendants?|complainants?|accused)(?:\s*\(\s*s\s*\))?\.?").unwrap()
+});
+
 fn strip_placeholders(text: &str) -> String {
     ID_PLACEHOLDER.replace_all(text, "").trim().to_owned()
 }
@@ -130,13 +135,17 @@ pub(crate) struct BriefResponse {
 impl BriefResponse {
     pub(crate) fn check(judgment: &Judgment, draft: DraftBrief) -> Self {
         let mut metadata = draft.metadata;
-        for field in [&mut metadata.case_title, &mut metadata.court, &mut metadata.date, &mut metadata.bench] {
-            if judgment.verifier.appears_in_preamble(field) {
+        let verifier = &judgment.verifier;
+        for (field, closing_allowed) in [
+            (&mut metadata.case_title, false), (&mut metadata.court, false), (&mut metadata.date, true), (&mut metadata.bench, true),
+        ] {
+            if verifier.appears_in_preamble(field) || (closing_allowed && verifier.appears_in_closing(field)) {
                 *field = field.split_whitespace().collect::<Vec<_>>().join(" ");
             } else {
                 field.clear();
             }
         }
+        metadata.case_title = ROLE_LABEL.replace_all(&metadata.case_title, "").split_whitespace().collect::<Vec<_>>().join(" ");
 
         let mut used = HashSet::<(CitationKind, String)>::new();
         let mut invented = HashSet::<(CitationKind, String)>::new();
@@ -252,6 +261,13 @@ impl AnswerResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_party_role_labels_from_case_titles() {
+        let title = "AMIT NEHRA & ANR. …APPELLANT(S) VERSUS PAWAN KUMAR GARG & ORS. …RESPONDENT(S)";
+        assert_eq!(super::ROLE_LABEL.replace_all(title, ""), "AMIT NEHRA & ANR. VERSUS PAWAN KUMAR GARG & ORS.");
+        assert_eq!(super::ROLE_LABEL.replace_all("X LTD ...Appellants versus Y", ""), "X LTD versus Y");
+    }
 
     #[test]
     fn strips_ledger_id_placeholders_but_keeps_bracketed_years() {

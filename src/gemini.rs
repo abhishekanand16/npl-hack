@@ -94,11 +94,9 @@ impl Gemini {
             let response = self.client.post(&self.endpoint).header("x-goog-api-key", self.key.clone()).json(&request)
                 .send().await.map_err(|_| ModelError::Unavailable)?;
             let status = response.status();
-            if is_transient(status) {
-                if let Some(delay) = transient_delays.next() {
-                    tokio::time::sleep(*delay).await;
-                    continue;
-                }
+            if is_transient(status) && let Some(delay) = transient_delays.next() {
+                tokio::time::sleep(*delay).await;
+                continue;
             }
             if status == StatusCode::BAD_REQUEST && with_thinking {
                 if thinking_rejected(&response.text().await.unwrap_or_default()) {

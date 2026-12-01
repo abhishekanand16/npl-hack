@@ -141,6 +141,13 @@ impl Verifier {
         self.page_index.iter().take(3).any(|page| contains_normalized(&page.normalized, &value))
     }
 
+    /// The closing pages, where neutral-citation (INSC) judgments put the judges'
+    /// signatures and the date.
+    pub(crate) fn appears_in_closing(&self, value: &str) -> bool {
+        let value = normalize(value);
+        self.page_index.iter().rev().take(2).any(|page| contains_normalized(&page.normalized, &value))
+    }
+
     pub(crate) fn check(&self, pages: &[String], text: &str) -> CheckedCitations {
         let mut checked = CheckedCitations::default();
         for hit in hits(text, None, &self.aliases) {
