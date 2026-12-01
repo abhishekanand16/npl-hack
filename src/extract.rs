@@ -1,5 +1,5 @@
 use regex::Regex;
-use std::{path::Path, sync::LazyLock};
+use std::{path::Path, sync::LazyLock, time::{Duration, Instant}};
 
 pub(crate) const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
 
@@ -42,10 +42,26 @@ pub(crate) fn text_pages(text: &str) -> Vec<String> {
     pages
 }
 
-pub(crate) fn extract_pages(name: &str, content: &[u8]) -> Result<Vec<String>, ExtractError> {
-    let extension = Path::new(name).extension().and_then(|value| value.to_str());
-    match extension.map(str::to_ascii_lowercase).as_deref() {
-        Some("pdf") => {
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(crate) enum Format {
+    Pdf,
+    Text,
+}
+
+impl Format {
+    pub(crate) fn from_name(name: &str) -> Result<Self, ExtractError> {
+        let extension = Path::new(name).extension().and_then(|value| value.to_str());
+        match extension.map(str::to_ascii_lowercase).as_deref() {
+            Some("pdf") => Ok(Self::Pdf),
+            Some("txt") => Ok(Self::Text),
+            _ => Err(ExtractError::UnsupportedFile),
+        }
+    }
+
+    pub(crate) fn extract(self, content: &[u8]) -> Result<(Vec<String>, Duration, Duration), ExtractError> {
+        let started = Instant::now();
+        match self {
+        Self::Pdf => {
             let pages = pdf_extract::extract_text_from_mem_by_pages(content)
                 .map_err(|_| ExtractError::UnreadablePdf)?;
             let non_whitespace = pages.iter().flat_map(|page| page.chars())
@@ -53,18 +69,26 @@ pub(crate) fn extract_pages(name: &str, content: &[u8]) -> Result<Vec<String>, E
             if non_whitespace < 500 {
                 return Err(ExtractError::ScannedPdf);
             }
-            Ok(crate::clean::clean_pages(pages))
+            let parsed = started.elapsed();
+            let cleaning = Instant::now();
+            let pages = crate::clean::clean_pages(pages);
+            Ok((pages, parsed, cleaning.elapsed()))
         }
-        Some("txt") => {
+        Self::Text => {
             let text = std::str::from_utf8(content).map_err(|_| ExtractError::InvalidText)?;
             let pages = text_pages(text);
             if pages.iter().all(|page| page.trim().is_empty()) {
                 return Err(ExtractError::EmptyText);
             }
-            Ok(pages)
+            Ok((pages, started.elapsed(), Duration::ZERO))
         }
-        _ => Err(ExtractError::UnsupportedFile),
+        }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn extract_pages(name: &str, content: &[u8]) -> Result<Vec<String>, ExtractError> {
+    Format::from_name(name)?.extract(content).map(|(pages, _, _)| pages)
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+mod benchmark;
 mod brief;
 mod citations;
 mod clean;
@@ -5,6 +6,7 @@ mod extract;
 mod gemini;
 mod models;
 mod openai;
+mod provider;
 mod retrieve;
 mod session;
 mod suggest;
@@ -22,10 +24,10 @@ use axum::{
     routing::{get, post},
 };
 use brief::{AnswerResponse, BriefResponse, Language};
-use extract::{MAX_FILE_BYTES, extract_pages};
-use models::{ModelChoice, ModelError, Models};
+use extract::{ExtractError, Format, MAX_FILE_BYTES};
+use models::{ModelChoice, ModelError, ModelId, ModelResult, Models};
 use serde::{Deserialize, Serialize};
-use session::{Judgment, Sessions};
+use session::{Document, Session, Sessions};
 use std::{path::PathBuf, sync::Arc};
 use tower_http::{limit::RequestBodyLimitLayer, services::ServeDir};
 use uuid::Uuid;
@@ -47,7 +49,7 @@ impl AppState {
         }
     }
 
-    fn judgment(&self, id: Uuid) -> Result<Arc<Judgment>, ApiError> {
+    fn session(&self, id: Uuid) -> Result<Arc<Session>, ApiError> {
         self.sessions.get(id).ok_or(ApiError(
             StatusCode::NOT_FOUND,
             "This judgment session has expired. Upload the file again.",
@@ -82,7 +84,7 @@ impl From<ModelError> for ApiError {
                 StatusCode::BAD_GATEWAY,
                 "The model provider is rate-limiting requests or its quota is exhausted. Check your API quota or try again shortly.",
             ),
-            ModelError::Unavailable => Self(
+            ModelError::Unavailable | ModelError::Rejected => Self(
                 StatusCode::BAD_GATEWAY,
                 "The model provider could not complete the request. Check the server's key, model setting and connection.",
             ),
@@ -146,20 +148,29 @@ async fn upload(
         StatusCode::BAD_REQUEST,
         "Choose a PDF or .txt judgment to upload.",
     ))?;
-    let judgment = tokio::task::spawn_blocking(move || {
-        extract_pages(&name, &contents).map(Judgment::new)
-    })
-        .await
-        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "This judgment could not be read."))?
-        .map_err(|error| {
-            let status = match error {
-                extract::ExtractError::UnsupportedFile => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                _ => StatusCode::UNPROCESSABLE_ENTITY,
-            };
-            ApiError(status, error.message())
-        })?;
+    open_judgment(state, &name, contents).await
+}
 
-    let (id, judgment) = state.sessions.insert(judgment);
+async fn demo(State(state): State<AppState>) -> Result<Response, ApiError> {
+    open_judgment(state, "mini_judgment.txt", include_bytes!("../fixtures/mini_judgment.txt").to_vec()).await
+}
+
+impl From<ExtractError> for ApiError {
+    fn from(error: ExtractError) -> Self {
+        let status = match error {
+            ExtractError::UnsupportedFile => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            _ => StatusCode::UNPROCESSABLE_ENTITY,
+        };
+        Self(status, error.message())
+    }
+}
+
+async fn open_judgment(state: AppState, name: &str, contents: Vec<u8>) -> Result<Response, ApiError> {
+    let format = Format::from_name(name)?;
+    let (id, session, timing) = tokio::task::spawn_blocking(move || state.sessions.open(format, &contents))
+        .await.map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "This judgment could not be read."))??;
+    let judgment = session.judgment();
+    benchmark::profile("upload", &timing);
     let payload = UploadResponse {
         id,
         page_count: judgment.pages.len(),
@@ -167,6 +178,16 @@ async fn upload(
         citations: &judgment.citations,
     };
     Ok((StatusCode::CREATED, Json(payload)).into_response())
+}
+
+async fn source_page(
+    State(state): State<AppState>,
+    Path((id, page)): Path<(Uuid, usize)>,
+) -> Result<Response, ApiError> {
+    let session = state.session(id)?;
+    let text = page.checked_sub(1).and_then(|index| session.judgment().pages.get(index))
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "This source page does not exist."))?;
+    Ok(text.clone().into_response())
 }
 
 async fn model_options(State(state): State<AppState>) -> Response {
@@ -181,19 +202,56 @@ struct BriefQuery {
     model: ModelChoice,
 }
 
+fn brief_query(query: Result<Query<BriefQuery>, QueryRejection>) -> Result<BriefQuery, ApiError> {
+    query.map(|Query(query)| query)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi and model=auto, gemini or openai."))
+}
+
+fn lookup_brief(
+    models: &Models, document: &Document, query: &BriefQuery,
+) -> Result<Option<(ModelId, Arc<BriefResponse>)>, ModelError> {
+    let primary = models.identity(query.model)?;
+    let models = Some(primary).into_iter().chain(models.alternate(query.model));
+    Ok(models.into_iter().find_map(|model| {
+        document.cached_brief(model.clone(), query.lang).map(|brief| (model, brief))
+    }))
+}
+
+fn brief_response(brief: &BriefResponse, model: ModelId, fallback_from: Option<ModelChoice>) -> Response {
+    Json(ModelResult { result: brief, model, fallback_from }).into_response()
+}
+
+async fn cached_brief(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    query: Result<Query<BriefQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let query = brief_query(query)?;
+    let session = state.session(id)?;
+    Ok(match lookup_brief(&state.models, &session.document, &query)? {
+        Some((model, brief)) => brief_response(&brief, model, None),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
 async fn summarise(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     query: Result<Query<BriefQuery>, QueryRejection>,
-) -> Result<Json<BriefResponse>, ApiError> {
-    let Query(query) = query
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi and model=auto, gemini or openai."))?;
-    let judgment = state.judgment(id)?;
-    let draft = state.models.summarise(&judgment, query.lang, query.model).await?;
-    let brief = tokio::task::spawn_blocking(move || BriefResponse::check(&judgment, draft))
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The brief could not be checked."))?;
-    Ok(Json(brief))
+) -> Result<Response, ApiError> {
+    let query = brief_query(query)?;
+    let session = state.session(id)?;
+    if let Some((model, brief)) = lookup_brief(&state.models, &session.document, &query)? {
+        return Ok(brief_response(&brief, model, None));
+    }
+    let models = &state.models;
+    let document = &session.document;
+    let request = models.run(query.model, |provider| async move {
+        document.brief(models.clone(), models.identity(provider)?, query.lang).await
+    });
+    let served = tokio::time::timeout(std::time::Duration::from_secs(125), request)
+        .await.map_err(|_| ModelError::Unavailable)??;
+    Ok(brief_response(&served.result, served.model, served.fallback_from))
 }
 
 #[derive(Deserialize)]
@@ -220,8 +278,8 @@ async fn check_citations(
     if text.is_empty() || text.chars().take(MAX_QUESTION_CHARS + 1).count() > MAX_QUESTION_CHARS {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Enter text between 1 and 2,000 characters."));
     }
-    let judgment = state.judgment(id)?;
-    Ok(Json(judgment.verifier.check(&judgment.pages, text)))
+    let session = state.session(id)?;
+    Ok(Json(session.check(text)))
 }
 
 #[derive(Deserialize)]
@@ -235,21 +293,24 @@ async fn suggest_citations(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     query: Result<Query<SuggestQuery>, QueryRejection>,
-) -> Result<Json<suggest::SuggestionReport>, ApiError> {
+) -> Result<Json<ModelResult<suggest::SuggestionReport>>, ApiError> {
     let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use model=auto, gemini or openai."))?;
-    let judgment = state.judgment(id)?;
-    let suggestions = state.models.suggest_citations(&judgment, query.model).await?;
-    let report = tokio::task::spawn_blocking(move || suggest::admit(&judgment.pages, &judgment.citations, suggestions))
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The suggested citations could not be checked."))?;
-    Ok(Json(report))
+    let session = state.session(id)?;
+    let served = state.models.run(query.model, |provider| state.models.suggest_citations(session.judgment(), provider)).await?;
+    let report = tokio::task::spawn_blocking(move || {
+        let judgment = session.judgment();
+        let mut report = suggest::admit(&judgment.pages, &judgment.citations, served.result);
+        session.add_suggestions(&mut report);
+        report
+    }).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The suggested citations could not be checked."))?;
+    Ok(Json(ModelResult { result: report, model: served.model, fallback_from: served.fallback_from }))
 }
 
 async fn ask(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     body: Result<Json<Question>, JsonRejection>,
-) -> Result<Json<AnswerResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let Json(body) = body.map_err(|_| {
         ApiError(StatusCode::BAD_REQUEST, "Send a question string and an optional model of auto, gemini or openai.")
     })?;
@@ -260,13 +321,19 @@ async fn ask(
             "Enter a question between 1 and 2,000 characters.",
         ));
     }
-    let judgment = state.judgment(id)?;
-    let passages = judgment.evidence.rank(question, 6);
-    if passages.first().is_none_or(|passage| passage.score == 0.0) {
-        return Ok(Json(AnswerResponse::withhold(passages)));
+    let session = state.session(id)?;
+    if let Some(passage) = session.citation_passage(question) {
+        let verified = session.check(&passage.text).verified;
+        return Ok(Json(AnswerResponse::quote(passage, verified)).into_response());
     }
-    let draft = state.models.ask(question, &passages, body.model).await?;
-    Ok(Json(AnswerResponse::check(&judgment, draft, passages)))
+    let judgment = session.judgment();
+    let passages = judgment.evidence.for_question(question);
+    if passages.first().is_none_or(|passage| passage.score == 0.0) {
+        return Ok(Json(AnswerResponse::withhold(passages)).into_response());
+    }
+    let served = state.models.run(body.model, |provider| state.models.ask(question, &passages, provider)).await?;
+    let result = AnswerResponse::check(judgment, served.result, passages);
+    Ok(Json(ModelResult { result, model: served.model, fallback_from: served.fallback_from }).into_response())
 }
 
 fn router(state: AppState) -> Router {
@@ -278,7 +345,9 @@ fn router(state: AppState) -> Router {
     Router::new()
         .merge(upload_route)
         .route("/api/models", get(model_options))
-        .route("/api/judgments/{id}/summarise", post(summarise))
+        .route("/api/demo", post(demo))
+        .route("/api/judgments/{id}/pages/{page}", get(source_page))
+        .route("/api/judgments/{id}/summarise", get(cached_brief).post(summarise))
         .route("/api/judgments/{id}/ask", post(ask))
         .route("/api/judgments/{id}/check", post(check_citations))
         .route("/api/judgments/{id}/suggest", post(suggest_citations))
@@ -288,6 +357,9 @@ fn router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if benchmark::run(std::env::args().skip(1).collect()).await? {
+        return Ok(());
+    }
     let models = Models::from_env()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     println!("NyayaBrief is listening on http://{}", listener.local_addr()?);

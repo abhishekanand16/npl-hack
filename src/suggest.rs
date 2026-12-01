@@ -7,8 +7,9 @@
 //! reported as rejected.
 
 use crate::{
-    citations::{Aliases, Citation, WORDS, context, hits, kanoon_url},
+    citations::{Aliases, Citation, CitationKind, Occurrence, WORDS, context, hits, kanoon_url},
     models::SuggestedCitation,
+    verify::CitationSpan,
 };
 use regex::Regex;
 use serde::Serialize;
@@ -51,8 +52,15 @@ fn citation_key(text: &str) -> String {
     TOKENS.find_iter(text).map(|token| token.as_str().to_lowercase()).collect::<Vec<_>>().join(" ")
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct FoundCitation {
+    pub id: usize,
+    pub kind: CitationKind,
+    pub occurrences: Vec<Occurrence>,
+    #[serde(skip)]
+    pub key: String,
+    #[serde(skip)]
+    phrase: Phrase,
     /// The text as it appears in the judgment (whitespace collapsed).
     pub raw: String,
     pub page: usize,
@@ -70,45 +78,77 @@ pub(crate) struct SuggestionReport {
     pub rejected: Vec<String>,
 }
 
-/// Finds `text` in the pages, trying the suggested page first. Words must appear in
-/// order with the same punctuation. Spaces and line breaks may differ.
+#[derive(Clone, Debug)]
+struct Phrase {
+    pattern: Regex,
+    numbered: bool,
+}
+
+impl Phrase {
+    fn new(text: &str) -> Option<Self> {
+        if text.chars().count() > MAX_SUGGESTION_CHARS {
+            return None;
+        }
+        let words: Vec<&str> = WORDS.find_iter(text).map(|word| word.as_str()).collect();
+        if words.len() < 2 || !words.iter().any(|word| word.chars().any(char::is_alphabetic)) {
+            return None;
+        }
+        let mut pattern = r"(?i)".to_owned();
+        let mut word_before = None;
+        for token in TOKENS.find_iter(text).map(|token| token.as_str()) {
+            let word = WORDS.is_match(token);
+            pattern.push_str(match word_before {
+                None if word => r"\b",
+                None => "",
+                Some(true) if word => r"\s+",
+                Some(_) => r"\s*",
+            });
+            pattern.push_str(&regex::escape(token));
+            word_before = Some(word);
+        }
+        if word_before == Some(true) {
+            pattern.push_str(r"\b");
+        }
+        let pattern = Regex::new(&pattern).ok()?;
+        let numbered = LEGAL_LABEL.is_match(text)
+            && text.trim_end().ends_with(|character: char| character.is_ascii_digit() || character == ')');
+        Some(Self { pattern, numbered })
+    }
+
+    fn ranges<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.pattern.find_iter(text).filter(|found| {
+            !self.numbered || !SUBSECTION.is_match(&text[found.end()..])
+        }).map(|found| found.range())
+    }
+
+    fn locate(&self, pages: &[String], page_hint: usize) -> Option<(usize, Range<usize>)> {
+        let hinted = page_hint.checked_sub(1).filter(|index| *index < pages.len());
+        hinted.into_iter().chain((0..pages.len()).filter(|index| Some(*index) != hinted))
+            .find_map(|index| self.ranges(&pages[index]).next().map(|range| (index + 1, range)))
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn locate(pages: &[String], text: &str, page_hint: usize) -> Option<(usize, Range<usize>)> {
-    if text.chars().count() > MAX_SUGGESTION_CHARS {
-        return None;
-    }
-    let words: Vec<&str> = WORDS.find_iter(text).map(|word| word.as_str()).collect();
-    if words.len() < 2 || !words.iter().any(|word| word.chars().any(char::is_alphabetic)) {
-        return None;
-    }
-    let mut pattern = r"(?i)".to_owned();
-    let mut word_before = None;
-    for token in TOKENS.find_iter(text).map(|token| token.as_str()) {
-        let word = WORDS.is_match(token);
-        pattern.push_str(match word_before {
-            None if word => r"\b",
-            None => "",
-            Some(true) if word => r"\s+",
-            Some(_) => r"\s*",
-        });
-        pattern.push_str(&regex::escape(token));
-        word_before = Some(word);
-    }
-    if word_before == Some(true) {
-        pattern.push_str(r"\b");
-    }
-    let pattern = Regex::new(&pattern).ok()?;
-    let hinted = page_hint.checked_sub(1).filter(|index| *index < pages.len());
-    let numbered_locator = LEGAL_LABEL.is_match(text)
-        && text.trim_end().ends_with(|character: char| character.is_ascii_digit() || character == ')');
-    hinted
-        .into_iter()
-        .chain((0..pages.len()).filter(|index| Some(*index) != hinted))
-        .find_map(|index| {
-            let found = pattern.find_iter(&pages[index]).find(|found| {
-                !numbered_locator || !SUBSECTION.is_match(&pages[index][found.end()..])
-            })?;
-            Some((index + 1, found.range()))
+    Phrase::new(text)?.locate(pages, page_hint)
+}
+
+impl FoundCitation {
+    pub(crate) fn spans<'a>(&'a self, text: &'a str) -> impl Iterator<Item = CitationSpan> + 'a {
+        self.phrase.ranges(text).filter(|range| {
+            if !self.phrase.numbered {
+                return true;
+            }
+            let tail = text[range.end..].trim_start().to_ascii_lowercase();
+            !tail.starts_with("of ") && !tail.starts_with("under ")
+                && !tail.strip_prefix(',').is_some_and(|suffix| suffix.trim_start().starts_with(|ch: char| ch.is_ascii_digit()))
+        }).map(|range| CitationSpan {
+            raw: text[range.clone()].to_owned(), kind: self.kind, byte_start: range.start,
+            byte_end: range.end, source_id: Some(self.id),
+            source: self.occurrences.first().cloned(), kanoon_url: Some(self.kanoon_url.clone()),
+            closest: None, key: self.key.clone(),
         })
+    }
 }
 
 /// Checks each suggestion against the judgment and the existing ledger.
@@ -121,10 +161,13 @@ pub(crate) fn admit(pages: &[String], ledger: &[Citation], suggestions: Vec<Sugg
         if text.is_empty() {
             continue;
         }
-        let located = (text.chars().count() <= MAX_SUGGESTION_CHARS && citation_shaped(text))
-            .then(|| locate(pages, text, suggestion.page))
-            .flatten();
-        let Some((page, range)) = located else {
+        let phrase = (text.chars().count() <= MAX_SUGGESTION_CHARS && citation_shaped(text))
+            .then(|| Phrase::new(text)).flatten();
+        let located = phrase.and_then(|phrase| {
+            let (page, range) = phrase.locate(pages, suggestion.page)?;
+            Some((phrase, page, range))
+        });
+        let Some((phrase, page, range)) = located else {
             report.rejected.push(text.chars().take(120).collect());
             continue;
         };
@@ -134,10 +177,15 @@ pub(crate) fn admit(pages: &[String], ledger: &[Citation], suggestions: Vec<Sugg
             report.duplicates += 1;
             continue;
         }
-        if !seen.insert(key) {
+        if !seen.insert(key.clone()) {
             continue;
         }
-        report.found.push(FoundCitation { kanoon_url: kanoon_url(&raw), context: context(&pages[page - 1], &range), raw, page });
+        let excerpt = context(&pages[page - 1], &range);
+        report.found.push(FoundCitation {
+            id: 0, kind: CitationKind::Other, key, phrase, raw: raw.clone(), page,
+            kanoon_url: kanoon_url(&raw), context: excerpt.clone(),
+            occurrences: vec![Occurrence { page, byte_start: range.start, byte_end: range.end, context: excerpt }],
+        });
     }
     report
 }

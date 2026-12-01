@@ -1,21 +1,13 @@
-use crate::models::{ModelError, Output};
-use reqwest::{Client, StatusCode, header::HeaderValue};
+use crate::{models::{ModelError, Output}, provider::{ProviderClient, Usage, status_error}};
+use reqwest::{StatusCode, header::HeaderValue};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 const DEFAULT_MODEL: &str = "gemini-3.8-flash";
 
-// Free-tier Gemini often answers 429/500/503 under load; these usually clear within seconds.
-#[cfg(not(test))]
-const TRANSIENT_RETRY_DELAYS: [Duration; 3] =
-    [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
-#[cfg(test)]
-const TRANSIENT_RETRY_DELAYS: [Duration; 3] = [Duration::ZERO; 3];
-
 #[derive(Clone)]
 pub(crate) struct Gemini {
-    client: Client,
+    client: ProviderClient,
     endpoint: String,
     model: String,
     key: HeaderValue,
@@ -29,10 +21,6 @@ fn valid_model(value: String) -> Option<String> {
 
 fn model_endpoint(model: &str) -> String {
     format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent")
-}
-
-fn is_transient(status: StatusCode) -> bool {
-    matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE)
 }
 
 fn parse_candidate<T: DeserializeOwned>(envelope: &Value) -> Option<T> {
@@ -56,7 +44,7 @@ impl Gemini {
         &self.model
     }
 
-    pub(crate) fn new(client: Client, key: Option<String>, model: Option<String>) -> Option<Self> {
+    pub(crate) fn new(client: ProviderClient, key: Option<String>, model: Option<String>) -> Option<Self> {
         let key = key?;
         let key = key.trim();
         if key.is_empty() {
@@ -71,7 +59,7 @@ impl Gemini {
     }
 
     pub(crate) async fn generate<T: DeserializeOwned>(
-        &self, instruction: &str, input: &str, output: Output, schema: &Value, max_tokens: usize,
+        &self, instruction: &str, input: &str, output: Output, schema: &Value, max_tokens: usize, usage: &mut Usage,
     ) -> Result<T, ModelError> {
         // Gemini 3.8 Flash starts at LOW. Other Flash models may accept MINIMAL.
         let thinking = if matches!(output, Output::Answer) && self.model != DEFAULT_MODEL {
@@ -88,48 +76,31 @@ impl Gemini {
             }
         });
         let mut with_thinking = true;
-        let mut retry_parse = true;
-        let mut transient_delays = TRANSIENT_RETRY_DELAYS.iter();
         loop {
-            let response = self.client.post(&self.endpoint).header("x-goog-api-key", self.key.clone()).json(&request)
-                .send().await.map_err(|_| ModelError::Unavailable)?;
-            let status = response.status();
-            if is_transient(status) {
-                if let Some(delay) = transient_delays.next() {
-                    tokio::time::sleep(*delay).await;
-                    continue;
-                }
+            usage.attempts += 1;
+            let response = self.client.send(self.client.post(&self.endpoint)
+                .header("x-goog-api-key", self.key.clone()).json(&request)).await?;
+            if response.status == StatusCode::BAD_REQUEST && with_thinking && thinking_rejected(&response.body) {
+                request["generationConfig"].as_object_mut().unwrap().remove("thinkingConfig");
+                with_thinking = false;
+                continue;
             }
-            if status == StatusCode::BAD_REQUEST && with_thinking {
-                if thinking_rejected(&response.text().await.unwrap_or_default()) {
-                    request["generationConfig"].as_object_mut().unwrap().remove("thinkingConfig");
-                    with_thinking = false;
-                    continue;
-                }
-                return Err(ModelError::Unavailable);
+            if !response.status.is_success() {
+                return Err(status_error(response.status));
             }
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                return Err(ModelError::RateLimited);
-            }
-            if !status.is_success() {
-                return Err(ModelError::Unavailable);
-            }
-            let envelope = response.json::<Value>().await.ok();
-            if let Some(result) = envelope.as_ref().and_then(parse_candidate) {
-                return Ok(result);
-            }
-            if !retry_parse {
-                return Err(ModelError::InvalidResponse);
-            }
-            retry_parse = false;
+            let envelope: Value = serde_json::from_str(&response.body).map_err(|_| ModelError::InvalidResponse)?;
+            let tokens = &envelope["usageMetadata"];
+            usage.input_tokens = tokens["promptTokenCount"].as_u64();
+            usage.output_tokens = tokens["candidatesTokenCount"].as_u64()
+                .map(|count| count + tokens["thoughtsTokenCount"].as_u64().unwrap_or(0));
+            return parse_candidate(&envelope).ok_or(ModelError::InvalidResponse);
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_endpoint(endpoint: String) -> Self {
-        let client = Client::builder().no_proxy().build().unwrap();
-        let mut gemini = Self::new(client, Some("test-key".to_owned()), None).unwrap();
-        gemini.endpoint = endpoint;
+    pub(crate) fn with_mock(service: axum::Router) -> Self {
+        let mut gemini = Self::new(ProviderClient::mock(service), Some("test-key".to_owned()), None).unwrap();
+        gemini.endpoint = "http://provider.test/gemini".to_owned();
         gemini
     }
 }

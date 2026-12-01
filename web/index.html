@@ -16,17 +16,17 @@
     <div class="shell masthead-inner">
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true">N</span>
-        <span>NyayaBrief</span>
+        NyayaBrief
       </a>
       <a class="quiet-link" href="#verification">How citations are checked</a>
     </div>
   </header>
 
   <main class="shell">
-    <section class="intro" aria-labelledby="intro-title">
+    <section class="intro" aria-label="Judgment upload">
       <div class="intro-copy">
-        <h1 id="intro-title">Read a judgment<br><em>in five parts</em></h1>
-        <p>Upload an Indian judgment to get a brief with a source passage for each point and a separate ledger of citations.</p>
+        <h1>Read a judgment<br><em>in five parts</em></h1>
+        <p>Find every cited page in one ledger, read a brief with source passages, and ask questions about the court’s decision.</p>
       </div>
       <div class="upload-tray">
         <div class="drop-zone" id="drop-zone">
@@ -35,88 +35,167 @@
             <p class="file-title" id="file-name">Drop a judgment here</p>
             <p class="file-details" id="file-details">PDF or UTF-8 text · up to 20 MB</p>
           </div>
-          <button class="button button-primary" id="choose-file" type="button" aria-describedby="file-details upload-note">Choose file</button>
+          <div class="file-actions">
+            <button class="button button-primary" id="choose-file" type="button">Choose file</button>
+            <button class="button button-secondary" id="demo-button" type="button">Try demo</button>
+          </div>
           <input id="file-input" type="file" accept=".pdf,.txt,application/pdf,text/plain" hidden>
         </div>
-        <p class="status" id="upload-status" role="status" aria-live="polite"></p>
+        <p class="status upload-status" id="upload-status" role="status"></p>
         <div class="model-picker">
           <label for="model-select">AI model</label>
-          <select id="model-select" aria-describedby="model-hint" disabled>
+          <select id="model-select" aria-label="AI model" aria-describedby="model-hint" disabled>
             <option value="" selected disabled hidden>Select a model</option>
             <option value="gemini" disabled>Gemini</option>
             <option value="openai" disabled>OpenAI</option>
+            <option value="auto" disabled>Auto · provider fallback</option>
           </select>
-          <p class="status" id="model-hint" role="status">Checking available models…</p>
         </div>
-        <p class="upload-note" id="upload-note">Use public judgments only. Briefs and answers send extracted text to Gemini or OpenAI.</p>
+        <div class="languages" id="languages" role="group" aria-label="Brief language" hidden>
+          <button type="button" data-language="en" aria-pressed="true">English</button>
+          <button type="button" data-language="hi" aria-pressed="false"><span lang="hi">हिन्दी</span></button>
+        </div>
+        <p class="status model-hint" id="model-hint" role="status">Checking available models…</p>
+        <p class="upload-note">Use public judgments. AI requests send source text or brief excerpts to the selected provider.</p>
       </div>
     </section>
 
-    <dl class="metrics" id="metrics" hidden aria-label="Citation counts" aria-live="polite">
-      <div><dt>Source citations</dt><dd id="source-count">—</dd></div>
-      <div><dt>Verified in brief</dt><dd id="used-count">—</dd></div>
-      <div><dt>Needs review</dt><dd id="review-count">—</dd></div>
-      <div><dt>Invented in brief</dt><dd id="invented-count">—</dd></div>
-    </dl>
+    <div id="workspace" hidden>
+      <dl class="metrics" aria-label="Citation counts">
+        <div><dt>Source citations</dt><dd id="source-count">—</dd></div>
+        <div><dt>Verified in brief</dt><dd id="used-count">—</dd></div>
+        <div><dt>Needs review</dt><dd id="review-count">—</dd></div>
+        <div><dt>Absent from source</dt><dd id="invented-count">—</dd></div>
+      </dl>
+      <p id="brief-verdict" class="verdict" hidden></p>
 
-    <div class="workspace">
-      <aside class="panel ledger" aria-labelledby="ledger-title">
-        <div class="panel-head">
-          <h2 id="ledger-title">Citation ledger</h2>
-          <button class="button button-secondary suggest-button" type="button" id="suggest-button" hidden aria-describedby="suggest-hint">Find more with AI</button>
+      <nav class="workspace-tabs" role="tablist" aria-label="Judgment workspace">
+        <button type="button" role="tab" id="tab-brief" aria-controls="view-brief" aria-selected="true" data-view="brief">Brief</button>
+        <button type="button" role="tab" id="tab-citations" aria-controls="view-citations" aria-selected="false" data-view="citations" tabindex="-1">Citations</button>
+        <button type="button" role="tab" id="tab-ask" aria-controls="view-ask" aria-selected="false" data-view="ask" tabindex="-1">Ask</button>
+      </nav>
+
+      <div class="workspace-grid">
+        <div class="reading-column">
+          <article class="panel" id="view-brief" role="tabpanel" aria-labelledby="tab-brief">
+            <header class="panel-head">
+              <h2>Judgment brief</h2>
+              <button class="button button-secondary button-small" type="button" id="print-brief" hidden>Print brief</button>
+            </header>
+            <div class="brief-controls">
+              <div class="status-row">
+                <p class="status" id="brief-status" role="status"></p>
+                <span id="brief-timer" class="elapsed" aria-hidden="true"></span>
+              </div>
+              <button class="button button-primary" type="button" id="generate-brief" hidden>Generate brief</button>
+            </div>
+            <div class="brief-results" id="brief-results" hidden></div>
+            <div class="quick-actions">
+              <button class="source-link" type="button" data-ask-mode="question" data-go-ask>Ask about the judgment</button>
+              <button class="source-link" type="button" data-ask-mode="check" data-go-ask>Check a citation</button>
+            </div>
+          </article>
+
+          <section class="panel" id="view-citations" role="tabpanel" aria-labelledby="tab-citations" hidden>
+            <header class="panel-head">
+              <h2>Citations</h2>
+              <button class="button button-secondary button-small" type="button" id="suggest-button" aria-describedby="suggest-status" hidden>Find more with AI</button>
+            </header>
+            <p class="status panel-status" id="suggest-status" role="status"></p>
+            <div class="citation-controls">
+              <div class="switcher" role="group" aria-label="Citation view">
+                <button type="button" data-ledger-view="source" aria-pressed="true">Source ledger</button>
+                <button type="button" data-ledger-view="audit" aria-pressed="false">Brief audit</button>
+              </div>
+              <div id="source-filters" class="filters">
+                <div class="filter-fields">
+                  <label>Find a citation<input id="ledger-filter" type="search" placeholder="Case, Act or citation number" autocomplete="off"></label>
+                  <label>Page<input id="page-filter" type="number" min="1" step="1" inputmode="numeric" placeholder="Any"></label>
+                </div>
+                <div class="chips" id="kind-filters" role="group" aria-label="Citation type"></div>
+              </div>
+              <div class="chips" id="audit-filters" role="group" aria-label="Citation verification status" hidden></div>
+            </div>
+            <p class="panel-message" id="ledger-message" role="status" hidden></p>
+            <ol class="ledger-list" id="ledger-list" aria-label="Citations"></ol>
+            <details class="rejected-suggestions" id="rejected-suggestions" hidden>
+              <summary id="rejected-summary"></summary>
+              <ul id="rejected-list"></ul>
+            </details>
+          </section>
+
+          <section class="panel ask-panel" id="view-ask" role="tabpanel" aria-labelledby="tab-ask" hidden>
+            <header class="panel-head"><h2>Ask the judgment</h2></header>
+            <div class="ask-modes switcher" role="group" aria-label="Choose a tool">
+              <button type="button" data-ask-mode="question" aria-pressed="true">Ask a question</button>
+              <button type="button" data-ask-mode="check" aria-pressed="false">Check a citation</button>
+            </div>
+
+            <section class="ask-tool" id="question-tool" aria-label="Question">
+              <div class="tool-output">
+                <p class="status" id="question-status" role="status"></p>
+                <div id="question-results" hidden></div>
+              </div>
+              <form class="composer" id="question-form">
+                <div class="starters" aria-label="Starter questions">
+                  <button class="chip" type="button" data-starter="What did the court order?">Final order</button>
+                  <button class="chip" type="button" data-starter="Which precedents did the court rely on?">Precedents relied on</button>
+                  <button class="chip" type="button" data-starter="Which sections were applied?">Sections applied</button>
+                </div>
+                <label for="question-input">Ask about this judgment</label>
+                <div class="input-row">
+                  <input id="question-input" name="question" placeholder="Ask a question or paste a citation" required maxlength="2000" autocomplete="off">
+                  <button class="button button-primary" id="ask-button" type="submit">Ask</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="ask-tool" id="check-tool" aria-label="Citation checker" hidden>
+              <div class="tool-output">
+                <p class="status" id="check-status" role="status"></p>
+                <ul class="check-results" id="check-results" aria-label="Check results" hidden></ul>
+              </div>
+              <form class="composer" id="check-form">
+                <label for="check-input">Check a citation</label>
+                <div class="input-row">
+                  <input id="check-input" name="text" placeholder="Case name, reporter citation or section" required maxlength="2000" autocomplete="off">
+                  <button class="button button-primary" id="check-button" type="submit">Check</button>
+                </div>
+              </form>
+            </section>
+          </section>
         </div>
-        <p class="panel-message" id="ledger-message" role="status">Source citations will appear here as soon as extraction finishes.</p>
-        <p class="suggest-hint" id="suggest-hint" hidden>The AI suggests citations the patterns missed. Only suggestions found word for word in the judgment are added.</p>
-        <p class="status suggest-status" id="suggest-status" role="status" aria-live="polite"></p>
-        <ol class="ledger-list" id="ledger-list" hidden aria-label="Citations found in the judgment"></ol>
-        <details class="rejected-suggestions" id="rejected-suggestions" hidden>
-          <summary id="rejected-summary"></summary>
-          <ul id="rejected-list"></ul>
-        </details>
-      </aside>
 
-      <article class="panel brief" aria-labelledby="brief-title">
-        <header class="panel-head">
-          <h2 id="brief-title">Judgment brief</h2>
-          <div class="languages" role="group" aria-label="Brief language">
-            <button type="button" data-language="en" aria-pressed="true" disabled>English</button>
-            <button type="button" data-language="hi" aria-pressed="false" disabled><span lang="hi">हिन्दी</span></button>
+        <aside class="source-column" aria-label="Judgment source">
+          <div class="panel source-empty" id="source-empty">
+            <header class="panel-head"><h2>Source text</h2></header>
+            <p>Open a citation or page reference to read the passage here.</p>
           </div>
-        </header>
-        <p class="panel-message status" id="brief-status" role="status" aria-live="polite">Upload a judgment to start.</p>
-        <button class="button button-secondary retry" type="button" id="retry-brief" hidden>Retry brief</button>
-        <div class="brief-results" id="brief-results" hidden></div>
-
-        <section class="questions" id="questions" aria-labelledby="question-title" hidden>
-          <form id="question-form">
-            <label id="question-title" for="question-input">Ask about this judgment</label>
-            <div class="question-controls">
-              <input id="question-input" name="question" placeholder="What did the court order?" required maxlength="2000" autocomplete="off">
-              <button class="button button-primary" id="ask-button" type="submit">Ask</button>
+          <dialog class="panel source-panel" id="source-panel" aria-labelledby="source-title">
+            <header class="panel-head">
+              <h2 id="source-title">Source text</h2>
+              <button class="button button-secondary button-small" type="button" id="close-source">Close</button>
+            </header>
+            <div class="source-toolbar">
+              <div class="source-paging" aria-label="Source pages">
+                <button class="button button-secondary button-small" type="button" id="previous-page" aria-label="Previous source page">‹</button>
+                <span id="source-page"></span>
+                <button class="button button-secondary button-small" type="button" id="next-page" aria-label="Next source page">›</button>
+              </div>
+              <a class="source-link" id="open-pdf" target="_blank" rel="noopener noreferrer" hidden>Open PDF page ↗</a>
             </div>
-          </form>
-          <p class="status" id="question-status" role="status" aria-live="polite"></p>
-          <div id="question-results" hidden></div>
-        </section>
-
-        <section class="questions checker" id="checker" aria-labelledby="checker-title" hidden>
-          <form id="check-form">
-            <label id="checker-title" for="check-input">Check a citation</label>
-            <p class="checker-hint" id="checker-hint">Paste a case name, reporter citation or section. It is matched against this judgment's text only, without AI. Try one the judgment does not cite.</p>
-            <div class="question-controls">
-              <input id="check-input" name="text" placeholder="Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225" required maxlength="2000" autocomplete="off" aria-describedby="checker-hint">
-              <button class="button button-secondary" id="check-button" type="submit">Check</button>
+            <p class="status panel-status" id="source-status" role="status"></p>
+            <div class="source-scroll" id="source-scroll" tabindex="0" aria-label="Cleaned page text">
+              <div class="source-body" id="source-body"></div>
             </div>
-          </form>
-          <p class="status" id="check-status" role="status" aria-live="polite"></p>
-          <ul class="check-results" id="check-results" hidden aria-label="Check results"></ul>
-        </section>
-      </article>
+          </dialog>
+        </aside>
+      </div>
     </div>
   </main>
 
   <footer class="shell footer" id="verification">
-    <p>For study purposes only. Every citation in the brief and in answers is checked against the uploaded judgment alone: <strong>verified</strong> means it appears in the judgment, <strong>needs review</strong> means a near-identical citation appears (a misspelt case name or a one-digit difference), and <strong>invented</strong> means nothing like it appears. Finding a citation in the judgment does not show that the court applied it correctly. Evidence shows the closest text match for each point.</p>
+    <p>NyayaBrief is for study. <strong>Verified</strong> means the citation appears in the uploaded judgment. <strong>Needs review</strong> means a similar citation appears. <strong>Absent from source</strong> means no matching citation was found. Use the original judgment to check the court’s reasoning and directions.</p>
   </footer>
 </body>
 </html>

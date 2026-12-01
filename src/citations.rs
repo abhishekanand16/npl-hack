@@ -15,13 +15,15 @@ pub(crate) enum CitationKind {
     Article,
     CourtRule,
     CaseNumber,
+    Other,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Occurrence {
     pub page: usize,
     pub byte_start: usize,
     pub byte_end: usize,
+    pub context: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -597,6 +599,7 @@ pub(crate) fn kanoon_url(citation: &str) -> String {
     format!("https://indiankanoon.org/search/?{params}")
 }
 
+#[cfg(test)]
 pub(crate) fn extract_ledger(pages: &[&str]) -> Vec<Citation> {
     extract_ledger_with(pages, &Aliases::from_pages(pages))
 }
@@ -609,6 +612,7 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
     for (page_index, text) in pages.iter().enumerate() {
         let page = page_index + 1;
         for hit in hits(text, Some(page), aliases) {
+            let excerpt = context(text, &hit.range);
             let index = *indices.entry((hit.kind, hit.key.clone())).or_insert_with(|| {
                 let index = ledger.len();
                 ledger.push(Citation {
@@ -618,7 +622,7 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
                     pages: Vec::new(),
                     occurrences: Vec::new(),
                     kanoon_url: kanoon_url(hit.raw),
-                    context: context(text, &hit.range),
+                    context: excerpt.clone(),
                     key: hit.key,
                     legal: hit.legal,
                 });
@@ -632,6 +636,7 @@ pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Cita
                 page,
                 byte_start: hit.range.start,
                 byte_end: hit.range.end,
+                context: excerpt,
             });
         }
     }

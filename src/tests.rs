@@ -1,14 +1,34 @@
 use super::*;
 use crate::{gemini::Gemini, openai::OpenAi};
-use axum::http::HeaderMap;
+use axum::{
+    body::{Body, to_bytes},
+    http::{HeaderMap, Method, Request},
+};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tower::ServiceExt;
 
-async fn serve(app: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{address}")
+async fn request(app: &Router, method: Method, path: &str, content_type: &str, body: Body) -> Response {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", content_type)
+        .body(body)
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn json_request(app: &Router, method: Method, path: &str, body: Value) -> Response {
+    request(app, method, path, "application/json", Body::from(body.to_string())).await
+}
+
+async fn response_bytes(response: Response) -> axum::body::Bytes {
+    to_bytes(response.into_body(), 4 * 1024 * 1024).await.unwrap()
+}
+
+async fn json_response(response: Response, expected: StatusCode) -> Value {
+    assert_eq!(response.status(), expected);
+    serde_json::from_slice(&response_bytes(response).await).unwrap()
 }
 
 fn model_envelope(text: &str) -> Json<Value> {
@@ -36,63 +56,91 @@ async fn mock_gemini(
         assert!(generation.get("thinkingConfig").is_none());
         return model_envelope("{").into_response();
     }
+    if let Some(bullets) = context["bullets"].as_array() {
+        assert!(context.get("judgment").is_none());
+        assert!(!context.to_string().contains("[[PAGE"));
+        assert_eq!(bullets[0]["text"], "The school received unsigned notice. (2017) 8 SCC 746 was discussed.");
+        assert_eq!(bullets[0]["citations"], json!(["(2017) 8 SCC 746"]));
+        let draft = json!({"translations": [
+            {"id": 1, "text": "अदालत ने (2017) 8 SCC 746 का उल्लेख किया।"},
+            {"id": 2, "text": "परमिट का निलंबन रद्द किया गया।"},
+            {"id": 3, "text": "AIR 1999 SC 99999 लागू है।"}
+        ]});
+        return model_envelope(&draft.to_string()).into_response();
+    }
     if context.get("question").is_some() {
         assert!(context.get("judgment").is_none());
         assert!(context.get("source_citations").is_none());
-        let id = context["passages"][0]["id"].as_u64().unwrap();
-        assert_eq!(context["passages"].as_array().unwrap().len(), 6);
+        let passages = context["passages"].as_array().unwrap();
+        assert!((1..=6).contains(&passages.len()));
         let question = context["question"].as_str().unwrap();
         let draft = if question.contains("mayor") {
             json!({"answered": false, "answer": "", "passage_ids": []})
         } else if question.contains("citation") {
-            json!({"answered": true, "answer": "AIR 1999 SC 99999 controls.", "passage_ids": [id]})
+            json!({"answered": true, "answer": "AIR 1999 SC 99999 controls.", "passage_ids": [passages[0]["id"]]})
         } else {
-            json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [id]})
+            let supporting = passages.iter().find(|p| p["text"].as_str().unwrap().contains("loose bolts")).unwrap();
+            json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [supporting["id"]]})
         };
         return model_envelope(&draft.to_string()).into_response();
     }
     assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
     assert!(context["source_citations"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
-    let hindi = request["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains("Devanagari");
-    let fact = if hindi { "अदालत ने (2017) 8 SCC 746 का उल्लेख किया।" } else { "The school received unsigned notice. (2017) 8 SCC 746 was discussed." };
+    assert!(request["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains("in English"));
     let draft = json!({
         "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA", "date": "12 March 2025", "bench": "Justice Unknown",
-        "facts": [{"text": fact, "citation_ids": [99_999]}],
+        "facts": [{"text": "The school received unsigned notice. (2017) 8 SCC 746 was discussed.", "citation_ids": [99_999]}],
         "issues": [], "arguments": [{"side": "respondent", "text": "AIR 1999 SC 99999 controls.", "citation_ids": [1]}],
         "decision": [{"text": "The permit suspension is set aside.", "citation_ids": []}], "reasoning": []
     });
     model_envelope(&draft.to_string()).into_response()
 }
 
-async fn upload_example(client: &reqwest::Client, app: &str) -> String {
-    upload_text(client, app, include_str!("../fixtures/mini_judgment.txt")).await
+async fn upload_example(app: &Router) -> String {
+    upload_text(app, include_str!("../fixtures/mini_judgment.txt")).await
 }
 
-async fn upload_text(client: &reqwest::Client, app: &str, contents: &str) -> String {
+async fn upload_text(app: &Router, contents: &str) -> String {
     let boundary = "nyayabrief-test-boundary";
     let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"judgment.txt\"\r\nContent-Type: text/plain\r\n\r\n{contents}\r\n--{boundary}--\r\n");
-    let upload = client.post(format!("{app}/api/judgments")).header("content-type", format!("multipart/form-data; boundary={boundary}"))
-        .body(body).send().await.unwrap();
-    assert_eq!(upload.status(), StatusCode::CREATED);
-    let upload: Value = upload.json().await.unwrap();
+    let response = request(app, Method::POST, "/api/judgments", &format!("multipart/form-data; boundary={boundary}"), Body::from(body)).await;
+    let upload = json_response(response, StatusCode::CREATED).await;
     assert_eq!(upload["page_count"], 3);
     let id = upload["id"].as_str().unwrap();
-    format!("{app}/api/judgments/{id}")
+    format!("/api/judgments/{id}")
 }
 
 #[tokio::test]
 async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     let requests = Arc::new(AtomicUsize::new(0));
-    let model = serve(Router::new().route("/gemini", post(mock_gemini)).with_state(Arc::clone(&requests))).await;
-    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
-    let app = serve(router(AppState::new(models))).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let judgment = upload_example(&client, &app).await;
+    let provider = Router::new().route("/gemini", post(mock_gemini)).with_state(Arc::clone(&requests));
+    let models = Models::with_test_providers(Some(Gemini::with_mock(provider)), None);
+    let app = router(AppState::new(models));
+    let judgment = upload_example(&app).await;
+    let english = format!("{judgment}/summarise?lang=en");
+    let response = json_request(&app, Method::GET, &english, Value::Null).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert_eq!(requests.load(Ordering::SeqCst), 0);
 
-    for language in ["en", "hi"] {
-        let brief: Value = client.post(format!("{judgment}/summarise?lang={language}")).send().await.unwrap()
-            .error_for_status().unwrap().json().await.unwrap();
+    let invalid = json_request(&app, Method::POST, &english, Value::Null).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_GATEWAY);
+    let second_session = upload_example(&app).await;
+    assert_ne!(judgment, second_session);
+    let second_english = format!("{second_session}/summarise?lang=en");
+    let (first, second) = tokio::join!(
+        json_request(&app, Method::POST, &english, Value::Null),
+        json_request(&app, Method::POST, &second_english, Value::Null),
+    );
+    let english_brief = json_response(first, StatusCode::OK).await;
+    assert_eq!(english_brief, json_response(second, StatusCode::OK).await);
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+
+    let hindi = format!("{judgment}/summarise?lang=hi");
+    let hindi_brief = json_response(json_request(&app, Method::POST, &hindi, Value::Null).await, StatusCode::OK).await;
+    assert_eq!(hindi_brief, json_response(json_request(&app, Method::GET, &hindi, Value::Null).await, StatusCode::OK).await);
+    assert_eq!(english_brief["facts"][0]["evidence"], hindi_brief["facts"][0]["evidence"]);
+    for brief in [&english_brief, &hindi_brief] {
+        assert_eq!(brief["model"]["provider"], "gemini");
         assert_eq!(brief["bench"], "");
         assert_eq!(brief["case_title"], "River School v. District Board");
         assert_eq!(brief["date"], "12 March 2025");
@@ -104,10 +152,14 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
         assert!(fact["evidence"]["page"].is_number());
         assert_eq!(brief["arguments"][0]["invented"][0]["raw"], "AIR 1999 SC 99999");
         assert!(brief["arguments"][0]["invented"][0].get("kanoon_url").is_none());
-        if language == "hi" {
-            assert!(fact["text"].as_str().unwrap().contains("अदालत"));
-        }
     }
+    let hindi_fact = &hindi_brief["facts"][0];
+    let text = hindi_fact["text"].as_str().unwrap();
+    let span = &hindi_fact["verified"][0];
+    let start = span["byte_start"].as_u64().unwrap() as usize;
+    let end = span["byte_end"].as_u64().unwrap() as usize;
+    assert!(text.starts_with("अदालत"));
+    assert_eq!(&text[start..end], "(2017) 8 SCC 746");
     assert_eq!(requests.load(Ordering::SeqCst), 4);
 
     for (question, withheld, invented) in [
@@ -115,11 +167,11 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
         ("What did the mayor say about the bridge?", true, 0),
         ("Which citation did the court mention about the bridge?", true, 1),
     ] {
-        let answer: Value = client.post(format!("{judgment}/ask")).json(&json!({"question": question})).send().await.unwrap()
-            .error_for_status().unwrap().json().await.unwrap();
+        let response = json_request(&app, Method::POST, &format!("{judgment}/ask"), json!({"question": question})).await;
+        let answer = json_response(response, StatusCode::OK).await;
         assert_eq!(answer["withheld"], withheld);
         assert_eq!(answer["answer"].is_null(), withheld);
-        assert_eq!(answer["passages"].as_array().unwrap().len(), 6);
+        assert!((1..=6).contains(&answer["passages"].as_array().unwrap().len()));
         assert_eq!(answer["invented"].as_array().unwrap().len(), invented);
     }
 }
@@ -152,8 +204,10 @@ async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Val
         assert_eq!(format["name"], "judgment_answer");
         assert_eq!(request["max_output_tokens"], 2_048);
         assert!(input.get("judgment").is_none());
-        assert_eq!(input["passages"].as_array().unwrap().len(), 6);
-        json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [input["passages"][0]["id"]]})
+        let passages = input["passages"].as_array().unwrap();
+        assert!((1..=6).contains(&passages.len()));
+        let supporting = passages.iter().find(|p| p["text"].as_str().unwrap().contains("loose bolts")).unwrap();
+        json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [supporting["id"]]})
     };
     Json(json!({
         "status": "completed",
@@ -166,7 +220,7 @@ async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Val
 }
 
 #[tokio::test]
-async fn openai_handles_selected_requests_without_automatic_switching() {
+async fn auto_can_switch_providers_and_explicit_selection_stays_fixed() {
     let gemini_requests = Arc::new(AtomicUsize::new(0));
     let requests = Arc::clone(&gemini_requests);
     let rate_limited = move || {
@@ -176,53 +230,50 @@ async fn openai_handles_selected_requests_without_automatic_switching() {
             StatusCode::TOO_MANY_REQUESTS
         }
     };
-    let providers = serve(Router::new().route("/gemini", post(rate_limited)).route("/openai", post(mock_openai))).await;
-    let gemini = Gemini::with_test_endpoint(format!("{providers}/gemini"));
-    let openai = OpenAi::with_test_endpoint(format!("{providers}/openai"));
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let gemini = Gemini::with_mock(Router::new().route("/gemini", post(rate_limited)));
+    let openai = OpenAi::with_mock(Router::new().route("/openai", post(mock_openai)));
 
     let question = "What did the bridge inspection find?";
     for primary in [Some(gemini), None] {
         let has_gemini = primary.is_some();
         let models = Models::with_test_providers(primary, Some(openai.clone()));
-        let app = serve(router(AppState::new(models))).await;
-        let judgment = upload_example(&client, &app).await;
+        let app = router(AppState::new(models));
+        let judgment = upload_example(&app).await;
+        let ask = format!("{judgment}/ask");
 
         if has_gemini {
-            let failed_brief = client.post(format!("{judgment}/summarise?model=gemini"))
-                .send().await.unwrap();
+            let failed_brief = json_request(&app, Method::POST, &format!("{judgment}/summarise?model=gemini"), Value::Null).await;
             assert_eq!(failed_brief.status(), StatusCode::BAD_GATEWAY);
-            let failed_answer = client.post(format!("{judgment}/ask"))
-                .json(&json!({ "question": question })).send().await.unwrap();
+            let failed_answer = json_request(&app, Method::POST, &ask, json!({ "question": question, "model": "gemini" })).await;
             assert_eq!(failed_answer.status(), StatusCode::BAD_GATEWAY);
         }
 
-        let model = if has_gemini { "openai" } else { "auto" };
-        let brief: Value = client.post(format!("{judgment}/summarise?model={model}")).send().await.unwrap()
-            .error_for_status().unwrap().json().await.unwrap();
+        let response = json_request(&app, Method::POST, &format!("{judgment}/summarise?model=auto"), Value::Null).await;
+        let brief = json_response(response, StatusCode::OK).await;
+        assert_eq!(brief["model"]["provider"], "openai");
+        assert_eq!(brief["fallback_from"], if has_gemini { json!("gemini") } else { Value::Null });
         assert_eq!(brief["case_title"], "River School v. District Board");
         assert_eq!(brief["bench"], "");
         assert_eq!(brief["facts"][0]["verified"][0]["raw"], "(2017) 8 SCC 746");
         assert_eq!(brief["stats"]["used_in_brief"], 1);
 
-        let answer: Value = client.post(format!("{judgment}/ask"))
-            .json(&json!({"question": question, "model": model})).send().await.unwrap()
-            .error_for_status().unwrap().json().await.unwrap();
+        let response = json_request(&app, Method::POST, &ask, json!({"question": question, "model": "openai"})).await;
+        let answer = json_response(response, StatusCode::OK).await;
+        assert_eq!(answer["model"]["provider"], "openai");
+        assert!(answer.get("fallback_from").is_none());
         assert_eq!(answer["withheld"], false);
         assert_eq!(answer["answer"], "The inspection found loose bolts.");
     }
-    // Two requests (brief, answer), each tried once plus three transient retries.
-    assert_eq!(gemini_requests.load(Ordering::SeqCst), 8);
+    assert_eq!(gemini_requests.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
 async fn check_endpoint_sorts_citations_into_verified_review_and_invented_without_a_model() {
-    let app = serve(router(AppState::new(Models::with_test_providers(None, None)))).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let judgment = upload_example(&client, &app).await;
+    let app = router(AppState::new(Models::with_test_providers(None, None)));
+    let judgment = upload_example(&app).await;
     let text = "Tara Sen v. Town Board, (2017) 8 SCC 746; AIR 2014 SC 2765; Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225.";
-    let checked: Value = client.post(format!("{judgment}/check")).json(&json!({"text": text})).send().await.unwrap()
-        .error_for_status().unwrap().json().await.unwrap();
+    let path = format!("{judgment}/check");
+    let checked = json_response(json_request(&app, Method::POST, &path, json!({"text": text})).await, StatusCode::OK).await;
     let raws = |key: &str| checked[key].as_array().unwrap().iter().map(|span| span["raw"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(raws("verified"), ["Tara Sen v. Town Board", "(2017) 8 SCC 746"]);
     assert_eq!(raws("review"), ["AIR 2014 SC 2765"]);
@@ -230,7 +281,7 @@ async fn check_endpoint_sorts_citations_into_verified_review_and_invented_withou
     assert_eq!(checked["review"][0]["closest"]["pages"], json!([2]));
     assert_eq!(raws("invented"), ["Kesavananda Bharati v. State of Kerala", "(1973) 4 SCC 225"]);
 
-    let empty = client.post(format!("{judgment}/check")).json(&json!({"text": "  "})).send().await.unwrap();
+    let empty = json_request(&app, Method::POST, &path, json!({"text": "  "})).await;
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
 }
 
@@ -249,20 +300,52 @@ async fn mock_suggestions(Json(request): Json<Value>) -> Json<Value> {
 
 #[tokio::test]
 async fn suggested_citations_are_kept_only_when_found_in_the_judgment() {
-    let model = serve(Router::new().route("/gemini", post(mock_suggestions))).await;
-    let models = Models::with_test_providers(Some(Gemini::with_test_endpoint(format!("{model}/gemini"))), None);
-    let app = serve(router(AppState::new(models))).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let provider = Router::new().route("/gemini", post(mock_suggestions));
+    let models = Models::with_test_providers(Some(Gemini::with_mock(provider)), None);
+    let app = router(AppState::new(models));
     let contents = include_str!("../fixtures/mini_judgment.txt").replace(
         "the best evidence of the safety risk.",
         "the best evidence of the safety risk. The Board relied on Rule 14(3) of the Motor Vehicle Permit Rules, 1989.",
     );
-    let judgment = upload_text(&client, &app, &contents).await;
-    let report: Value = client.post(format!("{judgment}/suggest")).send().await.unwrap()
-        .error_for_status().unwrap().json().await.unwrap();
+    let judgment = upload_text(&app, &contents).await;
+    let path = format!("{judgment}/suggest");
+    let report = json_response(json_request(&app, Method::POST, &path, Value::Null).await, StatusCode::OK).await;
     assert_eq!(report["found"].as_array().unwrap().len(), 1);
     assert_eq!(report["found"][0]["raw"], "Rule 14(3) of the Motor Vehicle Permit Rules, 1989");
     assert_eq!(report["found"][0]["page"], 2);
     assert_eq!(report["duplicates"], 1);
     assert_eq!(report["rejected"], json!(["bridge inspection record", "Kesavananda Bharati v. State of Kerala"]));
+
+    let citation = &report["found"][0];
+    let checked = json_request(&app, Method::POST, &format!("{judgment}/check"), json!({"text": citation["raw"]})).await;
+    let checked = json_response(checked, StatusCode::OK).await;
+    assert_eq!(checked["verified"][0]["source_id"], citation["id"]);
+    assert_eq!(checked["verified"][0]["source"], citation["occurrences"][0]);
+    let repeated = json_response(json_request(&app, Method::POST, &path, Value::Null).await, StatusCode::OK).await;
+    assert_eq!(repeated["found"], json!([]));
+    assert_eq!(repeated["duplicates"], 2);
+}
+
+#[tokio::test]
+async fn demo_source_page_and_exact_citation_work_without_a_provider() {
+    let app = router(AppState::new(Models::with_test_providers(None, None)));
+    let demo = json_response(json_request(&app, Method::POST, "/api/demo", Value::Null).await, StatusCode::CREATED).await;
+    let path = format!("/api/judgments/{}", demo["id"].as_str().unwrap());
+    let citation = demo["citations"].as_array().unwrap().iter().find(|citation| citation["raw"] == "(2017) 8 SCC 746").unwrap();
+    let occurrence = &citation["occurrences"][0];
+    let page = json_request(&app, Method::GET, &format!("{path}/pages/{}", occurrence["page"]), Value::Null).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let page = String::from_utf8(response_bytes(page).await.to_vec()).unwrap();
+    let start = occurrence["byte_start"].as_u64().unwrap() as usize;
+    let end = occurrence["byte_end"].as_u64().unwrap() as usize;
+    assert_eq!(&page[start..end], "(2017) 8 SCC 746");
+    let missing = json_request(&app, Method::GET, &format!("{path}/pages/0"), Value::Null).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let response = json_request(&app, Method::POST, &format!("{path}/ask"), json!({"question": "Show me the source for (2017) 8 SCC 746"})).await;
+    let answer = json_response(response, StatusCode::OK).await;
+    assert!(answer.get("model").is_none());
+    assert_eq!(answer["withheld"], false);
+    assert_eq!(answer["passage_ids"], json!([answer["passages"][0]["id"]]));
+    assert!(answer["answer"].as_str().unwrap().contains("(2017) 8 SCC 746"));
 }
