@@ -135,10 +135,6 @@ function postJson(value, signal) {
   return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value), signal };
 }
 
-function modelCaption(result) {
-  return result.model ? `OpenAI · ${result.model.id}` : "";
-}
-
 async function loadAiAvailability() {
   try {
     const models = await api("/api/models", { cache: "no-store" });
@@ -358,7 +354,6 @@ function renderBrief(brief, language) {
   state.auditRows = [...audit.values()];
   const copy = labels[language];
   const heading = node("header", "case-heading");
-  heading.append(node("p", "brief-model", modelCaption(brief)));
   if (brief.case_title) {
     const title = node("h3");
     title.append(sourceLink(brief.case_title, brief.metadata_pages?.case_title));
@@ -372,7 +367,8 @@ function renderBrief(brief, language) {
     metadata.append(item);
   }
   if (metadata.children.length) heading.append(metadata);
-  briefResults.replaceChildren(heading);
+  briefResults.replaceChildren();
+  if (heading.children.length) briefResults.append(heading);
   briefResults.lang = language;
   for (const key of sectionKeys) {
     const section = node("section", "brief-section");
@@ -716,7 +712,6 @@ function renderAnswer(result) {
     details.append(node("summary", "", `Retrieved passages (${other.length})`), passageList(other));
     questionResults.append(details);
   }
-  if (result.model) questionResults.append(node("p", "answer-model", modelCaption(result)));
   questionResults.hidden = false;
 }
 
@@ -783,8 +778,7 @@ suggestButton.addEventListener("click", async () => {
     const counts = [
       `${report.found.length} added`, `${report.duplicates} already in the ledger`, `${report.rejected.length} rejected`,
     ];
-    const caption = modelCaption(report);
-    setStatus(suggestStatus, caption ? `${counts.join(" · ")} · ${caption}` : counts.join(" · "));
+    setStatus(suggestStatus, counts.join(" · "));
     $("#rejected-summary").textContent = `Rejected suggestions (${report.rejected.length})`;
     $("#rejected-list").replaceChildren(...report.rejected.map(text => node("li", "", text)));
     renderCounts();

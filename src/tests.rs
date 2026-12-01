@@ -53,7 +53,8 @@ async fn mock_openai(
     assert_eq!(format["schema"]["type"], "object");
     assert_eq!(format["schema"]["additionalProperties"], false);
     let context: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
-    if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+    let request_number = requests.fetch_add(1, Ordering::SeqCst);
+    if request_number == 0 {
         return model_envelope("{").into_response();
     }
     if let Some(bullets) = context["bullets"].as_array() {
@@ -61,12 +62,20 @@ async fn mock_openai(
         assert_eq!(format["schema"]["properties"]["translations"]["items"]["additionalProperties"], false);
         assert!(context.get("judgment").is_none());
         assert!(!context.to_string().contains("[[PAGE"));
-        assert_eq!(bullets[0]["text"], "The school received unsigned notice. (2017) 8 SCC 746 was discussed.");
-        assert_eq!(bullets[0]["citations"], json!(["(2017) 8 SCC 746"]));
+        assert_eq!(bullets[0]["text"], "The school received unsigned notice. ⟦REF_0⟧ was discussed, and counsel distinguished ⟦REF_1⟧.");
+        assert_eq!(bullets[0]["references"], json!([
+            {"marker": "⟦REF_0⟧", "citation": "(2017) 8 SCC 746"},
+            {"marker": "⟦REF_1⟧", "citation": "(2017) 8 SCC 746"}
+        ]));
+        let fact = if request_number == 2 {
+            "अदालत ने ⟦REF_0⟧ का उल्लेख किया।"
+        } else {
+            "अदालत ने ⟦REF_0⟧ का उल्लेख किया और वकील ने ⟦REF_1⟧ को अलग बताया।"
+        };
         let draft = json!({"translations": [
-            {"id": 1, "text": "अदालत ने (2017) 8 SCC 746 का उल्लेख किया।"},
+            {"id": 1, "text": fact},
             {"id": 2, "text": "परमिट का निलंबन रद्द किया गया।"},
-            {"id": 3, "text": "AIR 1999 SC 99999 लागू है।"}
+            {"id": 3, "text": "⟦REF_0⟧ लागू है।"}
         ]});
         return model_envelope(&draft.to_string()).into_response();
     }
@@ -98,7 +107,7 @@ async fn mock_openai(
     assert!(request["instructions"].as_str().unwrap().contains("in English"));
     let draft = json!({
         "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA", "date": "12 March 2025", "bench": "Justice Unknown",
-        "facts": [{"text": "The school received unsigned notice. (2017) 8 SCC 746 was discussed.", "citation_ids": [99_999]}],
+        "facts": [{"text": "The school received unsigned notice. (2017) 8 SCC 746 was discussed, and counsel distinguished (2017) 8 SCC 746.", "citation_ids": [99_999]}],
         "issues": [], "arguments": [{"side": "respondent", "text": "AIR 1999 SC 99999 controls.", "citation_ids": [1]}],
         "decision": [{"text": "The permit suspension is set aside.", "citation_ids": []}], "reasoning": []
     });
@@ -164,12 +173,15 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     }
     let hindi_fact = &hindi_brief["facts"][0];
     let text = hindi_fact["text"].as_str().unwrap();
-    let span = &hindi_fact["verified"][0];
-    let start = span["byte_start"].as_u64().unwrap() as usize;
-    let end = span["byte_end"].as_u64().unwrap() as usize;
     assert!(text.starts_with("अदालत"));
-    assert_eq!(&text[start..end], "(2017) 8 SCC 746");
-    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    let spans = hindi_fact["verified"].as_array().unwrap();
+    assert_eq!(spans.len(), 2);
+    for (span, (offset, citation)) in spans.iter().zip(text.match_indices("(2017) 8 SCC 746")) {
+        assert_eq!(span["byte_start"], offset);
+        assert_eq!(span["byte_end"], offset + citation.len());
+    }
+    assert_eq!(text.matches("(2017) 8 SCC 746").count(), 2);
+    assert_eq!(requests.load(Ordering::SeqCst), 4);
 
     for (question, withheld, invented) in [
         ("What did the bridge inspection find?", false, 0),

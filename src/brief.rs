@@ -7,12 +7,15 @@ use crate::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{HashMap, HashSet}, sync::LazyLock, time::Instant};
+use std::{collections::{HashMap, HashSet}, ops::Range, sync::LazyLock, time::Instant};
 
 /// Ledger ids the model sometimes copies into bullet text ("… Section 23 [7]") although the
 /// prompt forbids it. One to three digits only, so a bracketed year such as "[2019]" is kept.
 static ID_PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Zs}\t]*\[[0-9]{1,3}(?:\s*,\s*[0-9]{1,3})*\]").unwrap());
+
+static TRANSLATION_REFERENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"⟦REF_([0-9]+)⟧").unwrap());
 
 /// Party role labels copied into a case title: "AMIT NEHRA & ANR. …APPELLANT(S) VERSUS …".
 static ROLE_LABEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -216,10 +219,15 @@ impl BriefResponse {
 
     pub(crate) fn translation_input(&self) -> Value {
         let bullets: Vec<_> = self.bullets().enumerate().map(|(index, bullet)| {
-            let mut citations: Vec<_> = bullet.spans().map(|span| span.raw.as_str()).collect();
-            citations.sort_unstable();
-            citations.dedup();
-            json!({"id": index + 1, "text": bullet.text, "citations": citations})
+            let mut text = bullet.text.clone();
+            let mut references = Vec::new();
+            for (number, range) in bullet.reference_ranges().into_iter().enumerate().rev() {
+                let marker = format!("⟦REF_{number}⟧");
+                references.push(json!({"marker": marker, "citation": &bullet.text[range.clone()]}));
+                text.replace_range(range, &marker);
+            }
+            references.reverse();
+            json!({"id": index + 1, "text": text, "references": references})
         }).collect();
         json!({"case_heading": self.metadata.case_title, "bullets": bullets})
     }
@@ -257,25 +265,54 @@ impl CheckedBullet {
         self.verified.iter().chain(&self.review).chain(&self.invented)
     }
 
-    fn use_translation(&mut self, judgment: &Judgment, text: String) -> Option<()> {
-        if text.is_empty() {
+    fn reference_ranges(&self) -> Vec<Range<usize>> {
+        let mut spans: Vec<_> = self.spans().map(|span| span.byte_start..span.byte_end).collect();
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for span in spans {
+            // A citation can contain another checked span, such as an Act within a section reference.
+            if let Some(previous) = ranges.last_mut().filter(|previous| span.start < previous.end) {
+                previous.end = previous.end.max(span.end);
+            } else {
+                ranges.push(span);
+            }
+        }
+        ranges
+    }
+
+    fn use_translation(&mut self, judgment: &Judgment, translation: String) -> Option<()> {
+        if translation.is_empty() {
             return None;
         }
-        // Carry the checked status and evidence across languages and rebind UTF-8
-        // offsets to the exact citation strings returned by the translator.
-        let mut used_ends = HashMap::<String, usize>::new();
-        for span in self.verified.iter_mut().chain(&mut self.review).chain(&mut self.invented) {
-            let after = used_ends.entry(span.raw.clone()).or_default();
-            let start = text[*after..].find(&span.raw)? + *after;
-            span.byte_start = start;
-            span.byte_end = start + span.raw.len();
-            *after = span.byte_end;
-        }
-        let checked = judgment.verifier.check(&judgment.pages, &text);
-        for span in checked.verified.iter().chain(&checked.review).chain(&checked.invented) {
-            if !self.spans().any(|expected| span.byte_start >= expected.byte_start && span.byte_end <= expected.byte_end) {
+        let ranges = self.reference_ranges();
+        let mut restored = vec![None; ranges.len()];
+        let mut text = String::new();
+        let mut end = 0;
+        for capture in TRANSLATION_REFERENCE.captures_iter(&translation) {
+            let marker = capture.get(0)?;
+            let number: usize = capture[1].parse().ok()?;
+            let range = ranges.get(number)?;
+            text.push_str(&translation[end..marker.start()]);
+            let start = text.len();
+            text.push_str(&self.text[range.clone()]);
+            if restored[number].replace(start..text.len()).is_some() {
                 return None;
             }
+            end = marker.end();
+        }
+        text.push_str(&translation[end..]);
+        let restored: Vec<_> = restored.into_iter().collect::<Option<_>>()?;
+        let checked = judgment.verifier.check(&judgment.pages, &text);
+        for span in checked.verified.iter().chain(&checked.review).chain(&checked.invented) {
+            if !restored.iter().any(|range| span.byte_start >= range.start && span.byte_end <= range.end) {
+                return None;
+            }
+        }
+        for span in self.verified.iter_mut().chain(&mut self.review).chain(&mut self.invented) {
+            let (original, translated) = ranges.iter().zip(&restored)
+                .find(|(range, _)| range.start <= span.byte_start && span.byte_end <= range.end)?;
+            span.byte_start = translated.start + (span.byte_start - original.start);
+            span.byte_end = translated.start + (span.byte_end - original.start);
         }
         self.text = text;
         Some(())

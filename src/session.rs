@@ -149,12 +149,24 @@ impl Document {
         }
         let document = Arc::clone(self);
         let key = BriefKey::new(model.clone(), language);
+        let english = self.english(models.clone(), model).await?;
         self.run_brief(key, async move {
-            let english = document.english(models.clone(), model).await?;
-            let translation = models.translate(&english).await?;
-            tokio::task::spawn_blocking(move || {
-                english.translate(&document.judgment, translation).map(Arc::new).ok_or(ModelError::InvalidResponse)
-            }).await.map_err(|_| ModelError::InvalidResponse)?
+            for _ in 0..2 {
+                let translation = match models.translate(&english).await {
+                    Ok(translation) => translation,
+                    Err(ModelError::InvalidResponse) => continue,
+                    Err(error) => return Err(error),
+                };
+                let document = Arc::clone(&document);
+                let english = Arc::clone(&english);
+                let translated = tokio::task::spawn_blocking(move || {
+                    english.translate(&document.judgment, translation)
+                }).await.map_err(|_| ModelError::InvalidResponse)?;
+                if let Some(brief) = translated {
+                    return Ok(Arc::new(brief));
+                }
+            }
+            Err(ModelError::InvalidResponse)
         }).await
     }
 }
