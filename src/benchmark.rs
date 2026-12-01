@@ -2,7 +2,7 @@ use crate::{
     brief::{AnswerResponse, BriefResponse},
     citations::{contains_normalized, normalize},
     extract::Format,
-    models::{ContextMode, ModelChoice, ModelMetrics, ModelError, Models},
+    models::{ContextMode, ModelMetrics, ModelError, Models},
     session::{LocalTiming, Sessions, millis},
 };
 use serde::{Deserialize, Serialize};
@@ -137,8 +137,8 @@ async fn questions(live: bool) -> Result<(), Box<dyn std::error::Error>> {
             let result = if passages.first().is_none_or(|p| p.score == 0.0) {
                 Some(AnswerResponse::withhold(passages.clone()))
             } else {
-                match models.run(ModelChoice::Auto, |p| models.ask(&entry.question, &passages, p)).await {
-                    Ok(draft) => Some(AnswerResponse::check(judgment, draft.result, passages.clone())),
+                match models.ask(&entry.question, &passages).await {
+                    Ok(draft) => Some(AnswerResponse::check(judgment, draft, passages.clone())),
                     Err(error) => {
                         eprintln!("Question provider unavailable: {error:?}");
                         None
@@ -178,64 +178,59 @@ async fn models(repetitions: usize) -> Result<(), Box<dyn std::error::Error>> {
     let decisions: Vec<Decision> = serde_json::from_str(include_str!("../fixtures/evaluation/decisions.json"))?;
     let store = Sessions::default();
     let mut evaluated = 0;
-    for provider in [ModelChoice::Gemini, ModelChoice::OpenAi] {
-        let Ok(model) = models.identity(provider) else {
-            eprintln!("{provider:?} is unavailable. Configure its API key to include it in the comparison.");
-            continue;
-        };
-        'provider: for fixture in &decisions {
-            let bytes = fs::read(fixtures().join("test-pdfs").join(&fixture.document))?;
-            let (_, session, _) = store.open(Format::Pdf, &bytes).map_err(|e| e.message())?;
-            let judgment = session.judgment();
-            for mode in [ContextMode::Full, ContextMode::Compact] {
-                let mut times = Vec::new();
-                let mut verification = Vec::new();
-                let mut tokens = Vec::new();
-                for run in 0..repetitions {
-                    let mut metrics = ModelMetrics::default();
-                    let draft = match models.summarise(judgment, provider, mode, &mut metrics).await {
-                        Ok(draft) => draft,
-                        Err(error) => {
-                            println!("{}", json!({"model": model, "file": fixture.document, "mode": mode, "error": format!("{error:?}"), "calls": metrics.calls}));
-                            if matches!(error, ModelError::Unavailable | ModelError::RateLimited | ModelError::Rejected) {
-                                break 'provider;
-                            }
-                            continue;
+    let model = models.identity().map_err(|_| "Set OPENAI_API_KEY to run the model benchmark.")?;
+    'fixtures: for fixture in &decisions {
+        let bytes = fs::read(fixtures().join("test-pdfs").join(&fixture.document))?;
+        let (_, session, _) = store.open(Format::Pdf, &bytes).map_err(|e| e.message())?;
+        let judgment = session.judgment();
+        for mode in [ContextMode::Full, ContextMode::Compact] {
+            let mut times = Vec::new();
+            let mut verification = Vec::new();
+            let mut tokens = Vec::new();
+            for run in 0..repetitions {
+                let mut metrics = ModelMetrics::default();
+                let draft = match models.summarise(judgment, mode, &mut metrics).await {
+                    Ok(draft) => draft,
+                    Err(error) => {
+                        println!("{}", json!({"model": model, "file": fixture.document, "mode": mode, "error": format!("{error:?}"), "calls": metrics.calls}));
+                        if matches!(error, ModelError::Unavailable | ModelError::RateLimited | ModelError::Rejected) {
+                            break 'fixtures;
                         }
-                    };
-                    let started = Instant::now();
-                    let brief = BriefResponse::check(judgment, draft);
-                    verification.push(millis(started.elapsed()));
-                    let decision = brief.decision_text();
-                    let normalized = normalize(&decision);
-                    let matched = fixture.required.iter().filter(|group| group.iter().any(|part| {
-                        contains_normalized(&normalized, &normalize(part))
-                    })).count();
-                    let time: f64 = metrics.calls.iter().map(|c| c.elapsed_ms).sum();
-                    let input: Option<u64> = metrics.calls.iter().map(|c| c.usage.input_tokens).sum();
-                    let output: Option<u64> = metrics.calls.iter().map(|c| c.usage.output_tokens).sum();
-                    times.push(time);
-                    tokens.extend(input.map(|n| n as f64));
-                    let (verified, review, absent) = brief.citation_counts();
-                    println!("{}", json!({
-                        "model": model, "file": fixture.document, "mode": mode, "run": run + 1,
-                        "input_tokens": input, "output_tokens": output,
-                        "decision_markers": matched, "required_markers": fixture.required.len(), "decision": decision,
-                        "citation_counts": {"verified": verified, "review": review, "absent": absent},
-                        "calls": metrics.calls,
-                    }));
-                    evaluated += 1;
-                }
+                        continue;
+                    }
+                };
+                let started = Instant::now();
+                let brief = BriefResponse::check(judgment, draft);
+                verification.push(millis(started.elapsed()));
+                let decision = brief.decision_text();
+                let normalized = normalize(&decision);
+                let matched = fixture.required.iter().filter(|group| group.iter().any(|part| {
+                    contains_normalized(&normalized, &normalize(part))
+                })).count();
+                let time: f64 = metrics.calls.iter().map(|c| c.elapsed_ms).sum();
+                let input: Option<u64> = metrics.calls.iter().map(|c| c.usage.input_tokens).sum();
+                let output: Option<u64> = metrics.calls.iter().map(|c| c.usage.output_tokens).sum();
+                times.push(time);
+                tokens.extend(input.map(|n| n as f64));
+                let (verified, review, absent) = brief.citation_counts();
                 println!("{}", json!({
-                    "model": model, "file": fixture.document, "mode": mode, "completed": times.len(),
-                    "provider_ms_p50_p95": percentiles(times.into_iter()), "verification_ms_p50_p95": percentiles(verification.into_iter()),
-                    "input_tokens_p50_p95": (!tokens.is_empty()).then(|| percentiles(tokens.into_iter())),
+                    "model": model, "file": fixture.document, "mode": mode, "run": run + 1,
+                    "input_tokens": input, "output_tokens": output,
+                    "decision_markers": matched, "required_markers": fixture.required.len(), "decision": decision,
+                    "citation_counts": {"verified": verified, "review": review, "absent": absent},
+                    "calls": metrics.calls,
                 }));
+                evaluated += 1;
             }
+            println!("{}", json!({
+                "model": model, "file": fixture.document, "mode": mode, "completed": times.len(),
+                "provider_ms_p50_p95": percentiles(times.into_iter()), "verification_ms_p50_p95": percentiles(verification.into_iter()),
+                "input_tokens_p50_p95": (!tokens.is_empty()).then(|| percentiles(tokens.into_iter())),
+            }));
         }
     }
-    if evaluated != decisions.len() * 4 * repetitions {
-        return Err("The live comparison could not complete both modes for every fixture and provider.".into());
+    if evaluated != decisions.len() * 2 * repetitions {
+        return Err("The live comparison could not complete both modes for every fixture.".into());
     }
     Ok(())
 }
@@ -251,7 +246,7 @@ pub(crate) async fn run(args: Vec<String>) -> Result<bool, Box<dyn std::error::E
         "--benchmark-retrieval" => questions(false).await?,
         "--benchmark-negatives" => questions(true).await?,
         "--benchmark-models" => models(repetitions(3)?).await?,
-        _ => return Err("Use --benchmark, --benchmark-retrieval, --benchmark-negatives, or --benchmark-models.".into()),
+        _ => return Err("Use eval, --benchmark, --benchmark-retrieval, --benchmark-negatives, or --benchmark-models.".into()),
     }
     Ok(true)
 }

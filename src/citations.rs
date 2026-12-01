@@ -226,11 +226,31 @@ static PATTERNS: LazyLock<Vec<(CitationKind, Regex)>> = LazyLock::new(|| {
     let patterns = [
         (Reporter, r"(?i)(?:\(\s*[0-9]{4}\s*\)\s*[0-9]+|\b[0-9]{4}\s*\(\s*[0-9]+\s*\))\s*SCC(?:\s*\(\s*(?:Cri|Civ|L\s*&\s*S)\s*\))?\s+[0-9]+\b"),
         (Reporter, r"(?i)\bAIR\s+[0-9]{4}\s+[A-Z]{2,12}\s+[0-9]+\b"),
-        // [2019] 5 SCR 391, [1964] SCR 203, [1994] 5 Suppl. SCR 465, [1966] Suppl. SCR 230, [2023] 10 S.C.R. 1049
-        (Reporter, r"(?i)\[\s*(?P<scr_year>[0-9]{4})\s*\]\s*(?:(?P<scr_vol>[0-9]+)\s*)?(?P<scr_suppl>Supp(?:l)?\.?\s*)?S\.?\s?C\.?\s?R\.?\s+(?P<scr_page>[0-9]+)\b"),
+        // Supplementary SCC volumes: (1991) Supp. 1 SCC 600, 1992 Supp (3) SCC 217
+        (Reporter, r"(?i)(?:\(\s*[0-9]{4}\s*\)|\b[0-9]{4})\s*Supp(?:l)?\.?\s*\(?\s*[0-9]+\s*\)?\s*SCC\s+[0-9]+\b"),
+        // [2019] 5 SCR 391, [1964] SCR 203, [1994] 5 Suppl. SCR 465, [1966] Suppl. SCR 230, [2023] 10 S.C.R. 1049,
+        // [2012] (13) SCR 402, and the Digital SCR order [1963] Supp. 1 SCR 242, [2000] Supp. (4) SCR 248
+        (Reporter, r"(?i)\[\s*(?P<scr_year>[0-9]{4})\s*\]\s*(?P<scr_suppl_first>Supp(?:l)?\.?\s*)?(?:\(?\s*(?P<scr_vol>[0-9]+)\s*\)?\s*)?(?P<scr_suppl>Supp(?:l)?\.?\s*)?S\.?\s?C\.?\s?R\.?\s+(?P<scr_page>[0-9]+)\b"),
         (Reporter, r"(?i)\b(?P<scr_year>[0-9]{4})\s+SCR\s*\(\s*(?P<scr_vol>[0-9]+)\s*\)\s*(?P<scr_page>[0-9]+)\b"),
+        // 2003 (6) Suppl. SCR 541
+        (Reporter, r"(?i)\b(?P<scr_year>[0-9]{4})\s*\(\s*(?P<scr_vol>[0-9]+)\s*\)\s*(?P<scr_suppl>Supp(?:l)?\.?\s*)?S\.?\s?C\.?\s?R\.?\s+(?P<scr_page>[0-9]+)\b"),
         (Reporter, r"(?i)\b[0-9]{4}\s+SCC\s+OnLine\s+[A-Z]{2,12}(?:[-\s]+[A-Z]{2,12}){0,2}\s+[0-9]+\b"),
         (Reporter, r"(?i)\bJT\s+[0-9]{4}\s*\(\s*[0-9]+\s*\)\s*[A-Z]{2,12}\s+[0-9]+\b"),
+        // (2004) SCC OnLine Pat 1189
+        (Reporter, r"(?i)\(\s*[0-9]{4}\s*\)\s*SCC\s+OnLine\s+[A-Z]{2,12}(?:[-\s]+[A-Z]{2,12}){0,2}\s+[0-9]+\b"),
+        // Foreign and High Court reports. Case-sensitive, so "AC" or "US" never match ordinary words.
+        // UK and Commonwealth neutral citations: [1999] UKHL 1, [2007] EWCA Civ 1148, [2020] UKSC 48
+        (Reporter, r"\[(?:18|19|20)[0-9]{2}\]\s+(?:UKHL|UKSC|UKPC|EWCA\s+(?:Civ|Crim)|EWCA|EWHC|HCA|NZSC|SGCA)\s+[0-9]+\b"),
+        // Law reports: [2002] 2 AC 357, (1960) 2 Q.B. 187, [2001] 1 WLR 700, [1968] 1 All ER 20, (1852) 3 HLC 759, (1994) 181 CLR 41
+        (Reporter, r"(?:\[(?:18|19|20)[0-9]{2}\]|\((?:18|19|20)[0-9]{2}\))\s+(?:[0-9]{1,3}\s+)?(?:A\.?\s?C\.?|Q\.?\s?B\.?(?:\s?D\.?)?|K\.?\s?B\.?|Ch\.?(?:\s?D\.?)?|W\.?\s?L\.?\s?R\.?|All\s+E\.?\s?R\.?|Fam\.?|App\.?\s?Cas\.?|H\.?\s?L\.?\s?C(?:as)?\.?|HL\s+Cas\.?|C\.?\s?L\.?\s?R\.?|E\.?\s?R\.?|Lloyd['’]s\s+Rep\.?|I\.?\s?A\.?|Cr\.?\s?App\.?\s?R\.?)\s+[0-9]+\b"),
+        // US reports: 482 US 483, 410 U.S. 113, 123 S. Ct. 456, 690 F.3d 12
+        (Reporter, r"\b[0-9]{1,3}\s+(?:U\.\s?S\.|US|S\.\s?Ct\.|L\.\s?Ed\.(?:\s?2d)?|F\.\s?(?:2d|3d|4th)|F\.\s?Supp\.(?:\s?2d|\s?3d)?)\s+[0-9]+\b"),
+        // Indian Law Reports and older High Court reports: ILR 37 Bom 415, I.L.R. (1990) 2 Del 1, (1901) 25 Bom 287
+        (Reporter, r"\bI\.?\s?L\.?\s?R\.?\s+(?:\(\s*[0-9]{4}\s*\)\s+)?[0-9]{1,3}\s+(?:Bom|Cal|Mad|All|Pat|Del|Kar|Ker|Lah|Ran|Nag|Raj|MP|Ori|Cut|Gau|Punj|HP|AP)\.?\s+[0-9]+\b"),
+        (Reporter, r"\((?:18|19|20)[0-9]{2}\)\s+[0-9]{1,3}\s+(?:Bom|Cal|Mad|All|Pat|Lah)\.?\s+[0-9]+\b"),
+        // Indian journals: (1996) 2 ALT 526, (2009) 3 ALD 385, (1987) 1 APLJ 171, 1990 Cri LJ 1234
+        (Reporter, r"\(\s*(?:19|20)[0-9]{2}\s*\)\s+[0-9]{1,3}\s+(?:ALT|ALD|APLJ|ALJ|AWC|BLJR|Bom\s?LR|Bom\s?CR|CTC|DLT|KLT|Kar\s?LJ|KLJ|MLJ|MPLJ|PLR|RLW|LLJ|LW|Gau\s?LT|GLT|OLR|PLJR|CLT|GLR|GLH|Mah\s?LJ|Cri\s?LJ)\.?\s+[0-9]+\b"),
+        (Reporter, r"\b(?:19|20)[0-9]{2}\s+(?:Cri\.?\s?L\.?\s?J\.?|Cr\.?\s?L\.?\s?J\.?|L\.?\s?L\.?\s?J\.?|Lab\.?\s?I\.?\s?C\.?)\s+[0-9]+\b"),
         (Reporter, r"(?i)(?:\(\s*[0-9]{4}\s*\)\s*[0-9]+|\b[0-9]{4}\s*\(\s*[0-9]+\s*\))\s*SCALE\s+[0-9]+\b"),
         (Manu, r"(?i)\bMANU\s*/\s*[A-Z]{2,12}\s*/\s*[0-9]+\s*/\s*[0-9]{4}\b"),
         (Neutral, r"(?i)\b(?P<year>[0-9]{4})\s*INSC\s*(?P<identifier>[0-9]+)\b"),
@@ -347,7 +367,8 @@ static TRAILING_JUNK: LazyLock<Regex> = LazyLock::new(|| {
 /// Text before an Act's name that is not part of it: "XVI. ", "Chapter XI of the ",
 /// "In the ", "Court. The ", "List of Acts ", "Partnership Act and the ".
 static ACT_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:.*[.;:)]\s+|.*\b(?:Act|Code)\s+(?:and|or|&)\s+)?(?:the\s+)?(?:(?:(?:PART|Part|CHAPTER|Chapter|SCHEDULE|Schedule)\s+[0-9IVXLCDM]+[A-Z]?\.?\s+(?:of\s+)?|[IVXLCDM]+\.\s+|(?:Under|In|To|Of|By|As|Both|Either|Neither|Since|While|Whereas|Further|Thus|Hence|Also|And|But|Unlike|Like|List\s+of\s+Acts|Ordinance\s+to)\s+)(?:the\s+)?)*").unwrap()
+    // ")" is not a sentence break: "Scheduled Tribes (Prevention of Atrocities) Act" keeps its name.
+    Regex::new(r"^(?:.*[.;:]\s+|.*\b(?:Act|Code|CPC|IPC|Cr\.?\s?P\.?\s?C\.?|BNSS|BNS|BSA|IBC|Constitution)\s+(?:and|or|&)\s+)?(?:the\s+)?(?:(?:(?:PART|Part|CHAPTER|Chapter|SCHEDULE|Schedule)\s+[0-9IVXLCDM]+[A-Z]?\.?\s+(?:of\s+)?|[IVXLCDM]+\.\s+|(?:Under|In|To|Of|By|As|Both|Either|Neither|Since|While|Whereas|Further|Thus|Hence|Also|And|But|Unlike|Like|List\s+of\s+Acts|Ordinance\s+to)\s+)(?:the\s+)?)*").unwrap()
 });
 static YEAR_REFERENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:act\s*(?:of\s*)?,?\s*(?P<y1>(?:18|19|20)[0-9]{2})|(?P<y2>(?:18|19|20)[0-9]{2})\s+act)$").unwrap());
@@ -486,7 +507,8 @@ pub(crate) fn hits<'a>(text: &'a str, source_page: Option<usize>, aliases: &Alia
             } else if capture.name("scr_year").is_some() {
                 let mut parts = vec![&capture["scr_year"]];
                 parts.extend(capture.name("scr_vol").map(|volume| volume.as_str()));
-                parts.extend(capture.name("scr_suppl").map(|_| "suppl"));
+                // One key for both orders, so "[1963] Supp. 1 SCR 242" equals "[1963] 1 Suppl. SCR 242".
+                parts.extend(capture.name("scr_suppl").or_else(|| capture.name("scr_suppl_first")).map(|_| "suppl"));
                 parts.extend(["scr", &capture["scr_page"]]);
                 parts.join(" ")
             } else if *kind == CitationKind::CourtRule {
@@ -517,7 +539,8 @@ pub(crate) fn hits<'a>(text: &'a str, source_page: Option<usize>, aliases: &Alia
         let prefix = ACT_PREFIX.find(span.as_str()).map_or(0, |prefix| prefix.end());
         let act = &capture["act"][prefix.min(capture["act"].len())..];
         let balanced = act.matches('(').count() == act.matches(')').count();
-        if prefix >= capture["act"].len() || !balanced || !act.starts_with(char::is_uppercase) || !plausible_act(act) {
+        let named = act.split_whitespace().count() >= 2;
+        if prefix >= capture["act"].len() || !balanced || !named || !act.starts_with(char::is_uppercase) || !plausible_act(act) {
             continue;
         }
         let range = span.start() + prefix..span.end();
@@ -550,6 +573,11 @@ pub(crate) fn hits<'a>(text: &'a str, source_page: Option<usize>, aliases: &Alia
         }
         let range = span.start() + cue..span.end() - trailing;
         let (left_name, right_name) = (&left.as_str()[cue..], &right.as_str()[..right.as_str().len() - trailing]);
+        // "B. V. NAGARATHNA": a "V." after a bare initial is a middle initial, not "versus".
+        let last_left = left_name.split_whitespace().next_back().unwrap_or("");
+        if last_left.len() == 2 && last_left.ends_with('.') && last_left.starts_with(char::is_uppercase) {
+            continue;
+        }
         let mut before = span.start().saturating_sub(40);
         while !text.is_char_boundary(before) {
             before += 1;
@@ -599,7 +627,6 @@ pub(crate) fn kanoon_url(citation: &str) -> String {
     format!("https://indiankanoon.org/search/?{params}")
 }
 
-#[cfg(test)]
 pub(crate) fn extract_ledger(pages: &[&str]) -> Vec<Citation> {
     extract_ledger_with(pages, &Aliases::from_pages(pages))
 }
@@ -607,41 +634,77 @@ pub(crate) fn extract_ledger(pages: &[&str]) -> Vec<Citation> {
 /// Extracts a ledger using short forms defined elsewhere, e.g. the whole
 /// judgment's aliases when only a few retrieved passages are scanned.
 pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Citation> {
+    extract_ledger_segments(pages, aliases, true)
+}
+
+pub(crate) fn extract_passage_ledger(passages: &[&str], aliases: &Aliases) -> Vec<Citation> {
+    extract_ledger_segments(passages, aliases, false)
+}
+
+fn extract_ledger_segments(pages: &[&str], aliases: &Aliases, join_pages: bool) -> Vec<Citation> {
     let mut ledger: Vec<Citation> = Vec::new();
     let mut indices = HashMap::new();
+    let mut record = |hit: Hit<'_>, page: usize, occurrence: Range<usize>, snippet: String| {
+        let index = *indices.entry((hit.kind, hit.key.clone())).or_insert_with(|| {
+            let index = ledger.len();
+            ledger.push(Citation {
+                id: index + 1,
+                kind: hit.kind,
+                raw: hit.raw.to_owned(),
+                pages: Vec::new(),
+                occurrences: Vec::new(),
+                kanoon_url: kanoon_url(hit.raw),
+                context: snippet.clone(),
+                key: hit.key,
+                legal: hit.legal,
+            });
+            index
+        });
+        let citation = &mut ledger[index];
+        if citation.pages.last() != Some(&page) {
+            citation.pages.push(page);
+        }
+        citation.occurrences.push(Occurrence { page, byte_start: occurrence.start, byte_end: occurrence.end, context: snippet });
+    };
     for (page_index, text) in pages.iter().enumerate() {
         let page = page_index + 1;
         for hit in hits(text, Some(page), aliases) {
-            let excerpt = context(text, &hit.range);
-            let index = *indices.entry((hit.kind, hit.key.clone())).or_insert_with(|| {
-                let index = ledger.len();
-                ledger.push(Citation {
-                    id: index + 1,
-                    kind: hit.kind,
-                    raw: hit.raw.to_owned(),
-                    pages: Vec::new(),
-                    occurrences: Vec::new(),
-                    kanoon_url: kanoon_url(hit.raw),
-                    context: excerpt.clone(),
-                    key: hit.key,
-                    legal: hit.legal,
-                });
-                index
-            });
-            let citation = &mut ledger[index];
-            if citation.pages.last() != Some(&page) {
-                citation.pages.push(page);
+            let snippet = context(text, &hit.range);
+            let occurrence = hit.range.clone();
+            record(hit, page, occurrence, snippet);
+        }
+        if !join_pages {
+            continue;
+        }
+        // A citation split by the page break ("[2015]" ends one page, "15 SCR 287" starts the
+        // next) is found by scanning the join; it is recorded on the page where it starts.
+        let Some(next) = pages.get(page_index + 1) else { continue };
+        let tail_start = text.char_indices().rev().nth(JUNCTION_CHARS - 1).map_or(0, |(index, _)| index);
+        let head_end = next.char_indices().nth(JUNCTION_CHARS).map_or(next.len(), |(index, _)| index);
+        let joined = format!("{} {}", &text[tail_start..], &next[..head_end]);
+        let junction = text.len() - tail_start;
+        for hit in hits(&joined, Some(page), aliases) {
+            let clipped_start = hit.range.start == 0
+                && text[..tail_start].ends_with(char::is_alphanumeric)
+                && joined.starts_with(char::is_alphanumeric);
+            let clipped_end = hit.range.end == joined.len()
+                && next[head_end..].starts_with(char::is_alphanumeric)
+                && joined.ends_with(char::is_alphanumeric);
+            if matches!(hit.kind, CitationKind::Reporter | CitationKind::Neutral | CitationKind::Manu)
+                && hit.range.start < junction && hit.range.end > junction + 1
+                && !clipped_start && !clipped_end
+            {
+                let snippet = context(&joined, &hit.range);
+                let occurrence = tail_start + hit.range.start..text.len();
+                record(hit, page, occurrence, snippet);
             }
-            citation.occurrences.push(Occurrence {
-                page,
-                byte_start: hit.range.start,
-                byte_end: hit.range.end,
-                context: excerpt,
-            });
         }
     }
     ledger
 }
+
+/// Characters taken from each side of a page break when looking for a split citation.
+const JUNCTION_CHARS: usize = 120;
 
 #[cfg(test)]
 mod tests {
@@ -720,9 +783,9 @@ mod tests {
 
     #[test]
     fn recognizes_scr_citations_without_volume_or_in_supplementary_volumes() {
-        let ledger = extract_ledger(&["AIR 1963 SC 1558 : [1964] SCR 203; [1994] 5 Suppl. SCR 465; [1966] Suppl. SCR 230; [2023] 10 S.C.R. 1049"]);
+        let ledger = extract_ledger(&["AIR 1963 SC 1558 : [1964] SCR 203; [1994] 5 Suppl. SCR 465; [1966] Suppl. SCR 230; [2023] 10 S.C.R. 1049; [2012] (13) SCR 402; [1963] Supp. 1 SCR 242; [2000] Supp. (4) SCR 248; (1991) Supp. 1 SCC 600; 1992 Supp (3) SCC 217; 2003 (6) Suppl. SCR 541"]);
         let keys: Vec<_> = ledger.iter().filter(|citation| citation.kind == CitationKind::Reporter).map(|citation| citation.key.as_str()).collect();
-        assert_eq!(keys, ["air 1963 sc 1558", "1964 scr 203", "1994 5 suppl scr 465", "1966 suppl scr 230", "2023 10 scr 1049"]);
+        assert_eq!(keys, ["air 1963 sc 1558", "1964 scr 203", "1994 5 suppl scr 465", "1966 suppl scr 230", "2023 10 scr 1049", "2012 13 scr 402", "1963 1 suppl scr 242", "2000 4 suppl scr 248", "1991 supp 1 scc 600", "1992 supp 3 scc 217", "2003 6 suppl scr 541"]);
     }
 
     #[test]
@@ -746,8 +809,52 @@ mod tests {
 
     #[test]
     fn trims_act_names_to_the_title() {
-        let ledger = extract_ledger(&["XVI. Model Prisons Act, 2023 and Chapter XI of the Indian Contract Act, 1872. Partnership Act and the Limited Liability Partnership Act, 2008. In the Finance Act, 2017."]);
-        assert_eq!(raws(&ledger, CitationKind::Act), ["Model Prisons Act, 2023", "Indian Contract Act, 1872", "Limited Liability Partnership Act, 2008", "Finance Act, 2017"]);
+        let ledger = extract_ledger(&["XVI. Model Prisons Act, 2023 and Chapter XI of the Indian Contract Act, 1872. Partnership Act and the Limited Liability Partnership Act, 2008. In the Finance Act, 2017. Scheduled Castes and Scheduled Tribes (Prevention of Atrocities) Act, 1989. Section 15 CPC and the Provincial Small Cause Courts Act, 1887 apply."]);
+        assert_eq!(raws(&ledger, CitationKind::Act), [
+            "Model Prisons Act, 2023", "Indian Contract Act, 1872", "Limited Liability Partnership Act, 2008", "Finance Act, 2017",
+            "Scheduled Castes and Scheduled Tribes (Prevention of Atrocities) Act, 1989", "Provincial Small Cause Courts Act, 1887",
+        ]);
+    }
+
+    #[test]
+    fn recognizes_foreign_high_court_and_journal_reports() {
+        let text = "[1999] UKHL 1; [2007] EWCA Civ 1148; [2002] 2 AC 357; (1960) 2 Q.B. 187; [2001] 1 WLR 700; [1968] 1 All ER 20;                     (1852) 3 HLC 759; (1994) 181 CLR 41; 482 US 483; ILR 37 Bom 415; (1901) 25 Bom 287; (1996) 2 ALT 526;                     (1987) 1 APLJ 171; 1990 Cri LJ 1234; (2004) SCC OnLine Pat 1189";
+        let ledger = extract_ledger(&[text]);
+        assert_eq!(raws(&ledger, CitationKind::Reporter).len(), 15, "{:#?}", raws(&ledger, CitationKind::Reporter));
+        let prose = extract_ledger(&["The AC 12 unit and US 3 team met in 2019 at All 5 venues."]);
+        assert!(raws(&prose, CitationKind::Reporter).is_empty(), "{:#?}", raws(&prose, CitationKind::Reporter));
+        let malformed = extract_ledger(&["[2002) 2 AC 357; (1994] 181 CLR 41"]);
+        assert!(raws(&malformed, CitationKind::Reporter).is_empty());
+    }
+
+    #[test]
+    fn finds_a_citation_split_across_a_page_break() {
+        let first = format!("{} The Court relied on Chloro Controls v. Severn Trent Water, [2012]", "Filler text. ".repeat(20));
+        let second = format!("9 SCR 573, on the point of joinder. {}", "More filler. ".repeat(20));
+        let ledger = extract_ledger(&[first.as_str(), second.as_str()]);
+        let split = ledger.iter().find(|citation| citation.kind == CitationKind::Reporter).expect("split citation");
+        assert_eq!(split.key, "2012 9 scr 573");
+        assert_eq!(split.pages, [1]);
+        assert!(split.context.contains("joinder"));
+        assert_eq!(ledger.iter().filter(|citation| citation.kind == CitationKind::Reporter).count(), 1);
+        let separate = extract_passage_ledger(&[&first, &second], &Aliases::default());
+        assert!(raws(&separate, CitationKind::Reporter).is_empty());
+    }
+
+    #[test]
+    fn does_not_join_unrelated_statutes_or_clip_a_reporter_at_the_scan_limit() {
+        let ledger = extract_ledger(&["The affidavit was filed under Section 23", "Consumer Protection Act, 1986"]);
+        assert!(raws(&ledger, CitationKind::Statute).is_empty());
+
+        let head = format!("{}9 SCR 287", " ".repeat(JUNCTION_CHARS - "9 SCR 28".len()));
+        let ledger = extract_ledger(&["The court relied on [2012]", &head]);
+        assert!(raws(&ledger, CitationKind::Reporter).is_empty());
+    }
+
+    #[test]
+    fn middle_initial_v_is_not_versus() {
+        let ledger = extract_ledger(&["[VIKRAM NATH AND B. V. NAGARATHNA, JJ.] The appeal arises from Tara Sen v. Town Board."]);
+        assert_eq!(raws(&ledger, CitationKind::Party), ["Tara Sen v. Town Board"]);
     }
 
     #[test]

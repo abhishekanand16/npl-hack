@@ -86,7 +86,6 @@ impl Format {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn extract_pages(name: &str, content: &[u8]) -> Result<Vec<String>, ExtractError> {
     Format::from_name(name)?.extract(content).map(|(pages, _, _)| pages)
 }

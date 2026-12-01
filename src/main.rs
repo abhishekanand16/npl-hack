@@ -3,7 +3,7 @@ mod brief;
 mod citations;
 mod clean;
 mod extract;
-mod gemini;
+mod eval;
 mod models;
 mod openai;
 mod provider;
@@ -25,7 +25,7 @@ use axum::{
 };
 use brief::{AnswerResponse, BriefResponse, Language};
 use extract::{ExtractError, Format, MAX_FILE_BYTES};
-use models::{ModelChoice, ModelError, ModelId, ModelResult, Models};
+use models::{ModelError, ModelId, ModelResult, Models};
 use serde::{Deserialize, Serialize};
 use session::{Document, Session, Sessions};
 use std::{path::PathBuf, sync::Arc};
@@ -68,17 +68,9 @@ impl IntoResponse for ApiError {
 impl From<ModelError> for ApiError {
     fn from(error: ModelError) -> Self {
         match error {
-            ModelError::NotConfigured(ModelChoice::Auto) => Self(
+            ModelError::NotConfigured => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Set GEMINI_API_KEY or OPENAI_API_KEY on the server and restart NyayaBrief to generate briefs and answers.",
-            ),
-            ModelError::NotConfigured(ModelChoice::Gemini) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Set GEMINI_API_KEY on the server and restart NyayaBrief to use Gemini.",
-            ),
-            ModelError::NotConfigured(ModelChoice::OpenAi) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Set OPENAI_API_KEY on the server and restart NyayaBrief to use OpenAI.",
+                "Set OPENAI_API_KEY on the server and restart NyayaBrief to use AI features.",
             ),
             ModelError::RateLimited => Self(
                 StatusCode::BAD_GATEWAY,
@@ -194,31 +186,36 @@ async fn model_options(State(state): State<AppState>) -> Response {
     Json(state.models.options()).into_response()
 }
 
+// Preserve the model parameter accepted by earlier OpenAI clients.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModelParameter {
+    Auto,
+    OpenAi,
+}
+
 #[derive(Deserialize)]
 struct BriefQuery {
     #[serde(default)]
     lang: Language,
-    #[serde(default)]
-    model: ModelChoice,
+    #[serde(rename = "model")]
+    _model: Option<ModelParameter>,
 }
 
 fn brief_query(query: Result<Query<BriefQuery>, QueryRejection>) -> Result<BriefQuery, ApiError> {
     query.map(|Query(query)| query)
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi and model=auto, gemini or openai."))
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi. OpenAI is the supported provider."))
 }
 
 fn lookup_brief(
     models: &Models, document: &Document, query: &BriefQuery,
 ) -> Result<Option<(ModelId, Arc<BriefResponse>)>, ModelError> {
-    let primary = models.identity(query.model)?;
-    let models = Some(primary).into_iter().chain(models.alternate(query.model));
-    Ok(models.into_iter().find_map(|model| {
-        document.cached_brief(model.clone(), query.lang).map(|brief| (model, brief))
-    }))
+    let model = models.identity()?;
+    Ok(document.cached_brief(model.clone(), query.lang).map(|brief| (model, brief)))
 }
 
-fn brief_response(brief: &BriefResponse, model: ModelId, fallback_from: Option<ModelChoice>) -> Response {
-    Json(ModelResult { result: brief, model, fallback_from }).into_response()
+fn brief_response(brief: &BriefResponse, model: ModelId) -> Response {
+    Json(ModelResult { result: brief, model }).into_response()
 }
 
 async fn cached_brief(
@@ -229,7 +226,7 @@ async fn cached_brief(
     let query = brief_query(query)?;
     let session = state.session(id)?;
     Ok(match lookup_brief(&state.models, &session.document, &query)? {
-        Some((model, brief)) => brief_response(&brief, model, None),
+        Some((model, brief)) => brief_response(&brief, model),
         None => StatusCode::NO_CONTENT.into_response(),
     })
 }
@@ -242,23 +239,18 @@ async fn summarise(
     let query = brief_query(query)?;
     let session = state.session(id)?;
     if let Some((model, brief)) = lookup_brief(&state.models, &session.document, &query)? {
-        return Ok(brief_response(&brief, model, None));
+        return Ok(brief_response(&brief, model));
     }
-    let models = &state.models;
-    let document = &session.document;
-    let request = models.run(query.model, |provider| async move {
-        document.brief(models.clone(), models.identity(provider)?, query.lang).await
-    });
-    let served = tokio::time::timeout(std::time::Duration::from_secs(125), request)
-        .await.map_err(|_| ModelError::Unavailable)??;
-    Ok(brief_response(&served.result, served.model, served.fallback_from))
+    let model = state.models.identity()?;
+    let brief = session.document.brief(state.models, model.clone(), query.lang).await?;
+    Ok(brief_response(&brief, model))
 }
 
 #[derive(Deserialize)]
 struct Question {
     question: String,
-    #[serde(default)]
-    model: ModelChoice,
+    #[serde(rename = "model")]
+    _model: Option<ModelParameter>,
 }
 
 #[derive(Deserialize)]
@@ -284,8 +276,8 @@ async fn check_citations(
 
 #[derive(Deserialize)]
 struct SuggestQuery {
-    #[serde(default)]
-    model: ModelChoice,
+    #[serde(rename = "model")]
+    _model: Option<ModelParameter>,
 }
 
 /// Asks the model for citations the ledger missed and keeps only those found in the text.
@@ -294,16 +286,17 @@ async fn suggest_citations(
     Path(id): Path<Uuid>,
     query: Result<Query<SuggestQuery>, QueryRejection>,
 ) -> Result<Json<ModelResult<suggest::SuggestionReport>>, ApiError> {
-    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use model=auto, gemini or openai."))?;
+    let Query(_) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "OpenAI is the supported provider."))?;
     let session = state.session(id)?;
-    let served = state.models.run(query.model, |provider| state.models.suggest_citations(session.judgment(), provider)).await?;
+    let model = state.models.identity()?;
+    let suggestions = state.models.suggest_citations(session.judgment()).await?;
     let report = tokio::task::spawn_blocking(move || {
         let judgment = session.judgment();
-        let mut report = suggest::admit(&judgment.pages, &judgment.citations, served.result);
+        let mut report = suggest::admit(&judgment.pages, &judgment.citations, suggestions);
         session.add_suggestions(&mut report);
         report
     }).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The suggested citations could not be checked."))?;
-    Ok(Json(ModelResult { result: report, model: served.model, fallback_from: served.fallback_from }))
+    Ok(Json(ModelResult { result: report, model }))
 }
 
 async fn ask(
@@ -312,7 +305,7 @@ async fn ask(
     body: Result<Json<Question>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(body) = body.map_err(|_| {
-        ApiError(StatusCode::BAD_REQUEST, "Send a question string and an optional model of auto, gemini or openai.")
+        ApiError(StatusCode::BAD_REQUEST, "Send a question string. OpenAI is the supported provider.")
     })?;
     let question = body.question.trim();
     if question.is_empty() || question.chars().take(MAX_QUESTION_CHARS + 1).count() > MAX_QUESTION_CHARS {
@@ -331,9 +324,10 @@ async fn ask(
     if passages.first().is_none_or(|passage| passage.score == 0.0) {
         return Ok(Json(AnswerResponse::withhold(passages)).into_response());
     }
-    let served = state.models.run(body.model, |provider| state.models.ask(question, &passages, provider)).await?;
-    let result = AnswerResponse::check(judgment, served.result, passages);
-    Ok(Json(ModelResult { result, model: served.model, fallback_from: served.fallback_from }).into_response())
+    let model = state.models.identity()?;
+    let draft = state.models.ask(question, &passages).await?;
+    let result = AnswerResponse::check(judgment, draft, passages);
+    Ok(Json(ModelResult { result, model }).into_response())
 }
 
 fn router(state: AppState) -> Router {
@@ -357,7 +351,11 @@ fn router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if benchmark::run(std::env::args().skip(1).collect()).await? {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|command| command == "eval") {
+        return eval::run(&arguments[1..]);
+    }
+    if benchmark::run(arguments).await? {
         return Ok(());
     }
     let models = Models::from_env()?;

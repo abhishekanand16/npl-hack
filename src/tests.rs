@@ -1,5 +1,5 @@
 use super::*;
-use crate::{gemini::Gemini, openai::OpenAi};
+use crate::openai::OpenAi;
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request},
@@ -32,31 +32,33 @@ async fn json_response(response: Response, expected: StatusCode) -> Value {
 }
 
 fn model_envelope(text: &str) -> Json<Value> {
-    Json(json!({"candidates": [{"content": {"parts": [
-        {"text": "internal thought", "thought": true}, {"text": text}
-    ]}, "finishReason": "STOP"}]}))
+    Json(json!({
+        "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+    }))
 }
 
-async fn mock_gemini(
+async fn mock_openai(
     State(requests): State<Arc<AtomicUsize>>,
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> Response {
-    assert_eq!(headers["x-goog-api-key"], "test-key");
-    let generation = &request["generationConfig"];
-    assert_eq!(generation["responseMimeType"], "application/json");
-    assert!(generation.get("temperature").is_none());
-    let context: Value = serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
-    let count = requests.fetch_add(1, Ordering::SeqCst);
-    if count == 0 {
-        assert_eq!(generation["thinkingConfig"]["thinkingLevel"], "LOW");
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "thinking_level is not supported"}}))).into_response();
-    }
-    if count == 1 {
-        assert!(generation.get("thinkingConfig").is_none());
+    assert_eq!(headers["authorization"], "Bearer test-openai-key");
+    assert_eq!(request["model"], "gpt-6-luna");
+    assert_eq!(request["store"], false);
+    assert_eq!(request["reasoning"]["effort"], "low");
+    let format = &request["text"]["format"];
+    assert_eq!(format["type"], "json_schema");
+    assert_eq!(format["strict"], true);
+    assert_eq!(format["schema"]["type"], "object");
+    assert_eq!(format["schema"]["additionalProperties"], false);
+    let context: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
+    if requests.fetch_add(1, Ordering::SeqCst) == 0 {
         return model_envelope("{").into_response();
     }
     if let Some(bullets) = context["bullets"].as_array() {
+        assert_eq!(format["name"], "brief_translation");
+        assert_eq!(format["schema"]["properties"]["translations"]["items"]["additionalProperties"], false);
         assert!(context.get("judgment").is_none());
         assert!(!context.to_string().contains("[[PAGE"));
         assert_eq!(bullets[0]["text"], "The school received unsigned notice. (2017) 8 SCC 746 was discussed.");
@@ -69,6 +71,8 @@ async fn mock_gemini(
         return model_envelope(&draft.to_string()).into_response();
     }
     if context.get("question").is_some() {
+        assert_eq!(format["name"], "judgment_answer");
+        assert_eq!(request["max_output_tokens"], 2_048);
         assert!(context.get("judgment").is_none());
         assert!(context.get("source_citations").is_none());
         let passages = context["passages"].as_array().unwrap();
@@ -86,7 +90,12 @@ async fn mock_gemini(
     }
     assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
     assert!(context["source_citations"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
-    assert!(request["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains("in English"));
+    assert_eq!(format["name"], "judgment_brief");
+    assert_eq!(request["max_output_tokens"], 8_192);
+    let argument = &format["schema"]["properties"]["arguments"]["items"];
+    assert_eq!(argument["additionalProperties"], false);
+    assert_eq!(argument["properties"]["citation_ids"]["items"]["type"], "integer");
+    assert!(request["instructions"].as_str().unwrap().contains("in English"));
     let draft = json!({
         "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA", "date": "12 March 2025", "bench": "Justice Unknown",
         "facts": [{"text": "The school received unsigned notice. (2017) 8 SCC 746 was discussed.", "citation_ids": [99_999]}],
@@ -113,11 +122,11 @@ async fn upload_text(app: &Router, contents: &str) -> String {
 #[tokio::test]
 async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     let requests = Arc::new(AtomicUsize::new(0));
-    let provider = Router::new().route("/gemini", post(mock_gemini)).with_state(Arc::clone(&requests));
-    let models = Models::with_test_providers(Some(Gemini::with_mock(provider)), None);
+    let provider = Router::new().route("/openai", post(mock_openai)).with_state(Arc::clone(&requests));
+    let models = Models::with_test_provider(Some(OpenAi::with_mock(provider)));
     let app = router(AppState::new(models));
     let judgment = upload_example(&app).await;
-    let english = format!("{judgment}/summarise?lang=en");
+    let english = format!("{judgment}/summarise?lang=en&model=auto");
     let response = json_request(&app, Method::GET, &english, Value::Null).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert_eq!(requests.load(Ordering::SeqCst), 0);
@@ -133,14 +142,14 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     );
     let english_brief = json_response(first, StatusCode::OK).await;
     assert_eq!(english_brief, json_response(second, StatusCode::OK).await);
-    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
 
     let hindi = format!("{judgment}/summarise?lang=hi");
     let hindi_brief = json_response(json_request(&app, Method::POST, &hindi, Value::Null).await, StatusCode::OK).await;
     assert_eq!(hindi_brief, json_response(json_request(&app, Method::GET, &hindi, Value::Null).await, StatusCode::OK).await);
     assert_eq!(english_brief["facts"][0]["evidence"], hindi_brief["facts"][0]["evidence"]);
     for brief in [&english_brief, &hindi_brief] {
-        assert_eq!(brief["model"]["provider"], "gemini");
+        assert_eq!(brief["model"]["provider"], "openai");
         assert_eq!(brief["bench"], "");
         assert_eq!(brief["case_title"], "River School v. District Board");
         assert_eq!(brief["date"], "12 March 2025");
@@ -160,7 +169,7 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     let end = span["byte_end"].as_u64().unwrap() as usize;
     assert!(text.starts_with("अदालत"));
     assert_eq!(&text[start..end], "(2017) 8 SCC 746");
-    assert_eq!(requests.load(Ordering::SeqCst), 4);
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
 
     for (question, withheld, invented) in [
         ("What did the bridge inspection find?", false, 0),
@@ -176,100 +185,26 @@ async fn upload_brief_hindi_and_questions_use_the_source_ledger() {
     }
 }
 
-async fn mock_openai(headers: HeaderMap, Json(request): Json<Value>) -> Json<Value> {
-    assert_eq!(headers["authorization"], "Bearer test-openai-key");
-    assert_eq!(request["model"], "gpt-6-luna");
-    assert_eq!(request["store"], false);
-    assert_eq!(request["reasoning"]["effort"], "low");
-    let format = &request["text"]["format"];
-    assert_eq!(format["type"], "json_schema");
-    assert_eq!(format["strict"], true);
-    assert_eq!(format["schema"]["type"], "object");
-    assert_eq!(format["schema"]["additionalProperties"], false);
-    let input: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
-
-    let draft = if format["name"] == "judgment_brief" {
-        assert_eq!(request["max_output_tokens"], 8_192);
-        assert!(input["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
-        let argument = &format["schema"]["properties"]["arguments"]["items"];
-        assert_eq!(argument["additionalProperties"], false);
-        assert_eq!(argument["properties"]["citation_ids"]["items"]["type"], "integer");
-        json!({
-            "case_title": "River School v. District Board", "court": "SUPREME COURT OF INDIA",
-            "date": "12 March 2025", "bench": "Justice Unknown",
-            "facts": [{"text": "(2017) 8 SCC 746 was discussed.", "citation_ids": [99_999]}],
-            "issues": [], "arguments": [], "decision": [], "reasoning": []
-        })
-    } else {
-        assert_eq!(format["name"], "judgment_answer");
-        assert_eq!(request["max_output_tokens"], 2_048);
-        assert!(input.get("judgment").is_none());
-        let passages = input["passages"].as_array().unwrap();
-        assert!((1..=6).contains(&passages.len()));
-        let supporting = passages.iter().find(|p| p["text"].as_str().unwrap().contains("loose bolts")).unwrap();
-        json!({"answered": true, "answer": "The inspection found loose bolts.", "passage_ids": [supporting["id"]]})
-    };
-    Json(json!({
-        "status": "completed",
-        "output": [
-            {"type": "reasoning", "summary": []},
-            {"type": "message", "role": "assistant", "status": "completed",
-                "content": [{"type": "output_text", "text": draft.to_string()}]}
-        ]
-    }))
-}
-
 #[tokio::test]
-async fn auto_can_switch_providers_and_explicit_selection_stays_fixed() {
-    let gemini_requests = Arc::new(AtomicUsize::new(0));
-    let requests = Arc::clone(&gemini_requests);
-    let rate_limited = move || {
-        let requests = Arc::clone(&requests);
-        async move {
-            requests.fetch_add(1, Ordering::SeqCst);
-            StatusCode::TOO_MANY_REQUESTS
-        }
-    };
-    let gemini = Gemini::with_mock(Router::new().route("/gemini", post(rate_limited)));
-    let openai = OpenAi::with_mock(Router::new().route("/openai", post(mock_openai)));
+async fn homepage_uses_openai_only_and_has_no_model_picker() {
+    let rate_limited = || async { StatusCode::TOO_MANY_REQUESTS };
+    let provider = Router::new().route("/openai", post(rate_limited));
+    let app = router(AppState::new(Models::with_test_provider(Some(OpenAi::with_mock(provider)))));
+    let html = String::from_utf8(response_bytes(json_request(&app, Method::GET, "/", Value::Null).await).await.to_vec()).unwrap();
+    assert!(html.contains("data-language"));
+    assert!(!html.contains("model-select"));
 
-    let question = "What did the bridge inspection find?";
-    for primary in [Some(gemini), None] {
-        let has_gemini = primary.is_some();
-        let models = Models::with_test_providers(primary, Some(openai.clone()));
-        let app = router(AppState::new(models));
-        let judgment = upload_example(&app).await;
-        let ask = format!("{judgment}/ask");
-
-        if has_gemini {
-            let failed_brief = json_request(&app, Method::POST, &format!("{judgment}/summarise?model=gemini"), Value::Null).await;
-            assert_eq!(failed_brief.status(), StatusCode::BAD_GATEWAY);
-            let failed_answer = json_request(&app, Method::POST, &ask, json!({ "question": question, "model": "gemini" })).await;
-            assert_eq!(failed_answer.status(), StatusCode::BAD_GATEWAY);
-        }
-
-        let response = json_request(&app, Method::POST, &format!("{judgment}/summarise?model=auto"), Value::Null).await;
-        let brief = json_response(response, StatusCode::OK).await;
-        assert_eq!(brief["model"]["provider"], "openai");
-        assert_eq!(brief["fallback_from"], if has_gemini { json!("gemini") } else { Value::Null });
-        assert_eq!(brief["case_title"], "River School v. District Board");
-        assert_eq!(brief["bench"], "");
-        assert_eq!(brief["facts"][0]["verified"][0]["raw"], "(2017) 8 SCC 746");
-        assert_eq!(brief["stats"]["used_in_brief"], 1);
-
-        let response = json_request(&app, Method::POST, &ask, json!({"question": question, "model": "openai"})).await;
-        let answer = json_response(response, StatusCode::OK).await;
-        assert_eq!(answer["model"]["provider"], "openai");
-        assert!(answer.get("fallback_from").is_none());
-        assert_eq!(answer["withheld"], false);
-        assert_eq!(answer["answer"], "The inspection found loose bolts.");
-    }
-    assert_eq!(gemini_requests.load(Ordering::SeqCst), 3);
+    let judgment = upload_example(&app).await;
+    let removed = json_request(&app, Method::POST, &format!("{judgment}/summarise?model=gemini"), Value::Null).await;
+    assert_eq!(removed.status(), StatusCode::BAD_REQUEST);
+    let failed = json_request(&app, Method::POST, &format!("{judgment}/summarise?model=openai"), Value::Null).await;
+    let error = json_response(failed, StatusCode::BAD_GATEWAY).await;
+    assert!(error["error"].as_str().unwrap().contains("rate-limiting"));
 }
 
 #[tokio::test]
 async fn check_endpoint_sorts_citations_into_verified_review_and_invented_without_a_model() {
-    let app = router(AppState::new(Models::with_test_providers(None, None)));
+    let app = router(AppState::new(Models::with_test_provider(None)));
     let judgment = upload_example(&app).await;
     let text = "Tara Sen v. Town Board, (2017) 8 SCC 746; AIR 2014 SC 2765; Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225.";
     let path = format!("{judgment}/check");
@@ -286,7 +221,7 @@ async fn check_endpoint_sorts_citations_into_verified_review_and_invented_withou
 }
 
 async fn mock_suggestions(Json(request): Json<Value>) -> Json<Value> {
-    let context: Value = serde_json::from_str(request["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    let context: Value = serde_json::from_str(request["input"].as_str().unwrap()).unwrap();
     assert!(context["judgment"].as_str().unwrap().contains("[[PAGE 3]]"));
     assert!(context["already_found"].as_array().unwrap().iter().any(|citation| citation["text"] == "(2017) 8 SCC 746"));
     let draft = json!({"citations": [
@@ -300,8 +235,8 @@ async fn mock_suggestions(Json(request): Json<Value>) -> Json<Value> {
 
 #[tokio::test]
 async fn suggested_citations_are_kept_only_when_found_in_the_judgment() {
-    let provider = Router::new().route("/gemini", post(mock_suggestions));
-    let models = Models::with_test_providers(Some(Gemini::with_mock(provider)), None);
+    let provider = Router::new().route("/openai", post(mock_suggestions));
+    let models = Models::with_test_provider(Some(OpenAi::with_mock(provider)));
     let app = router(AppState::new(models));
     let contents = include_str!("../fixtures/mini_judgment.txt").replace(
         "the best evidence of the safety risk.",
@@ -328,7 +263,7 @@ async fn suggested_citations_are_kept_only_when_found_in_the_judgment() {
 
 #[tokio::test]
 async fn demo_source_page_and_exact_citation_work_without_a_provider() {
-    let app = router(AppState::new(Models::with_test_providers(None, None)));
+    let app = router(AppState::new(Models::with_test_provider(None)));
     let demo = json_response(json_request(&app, Method::POST, "/api/demo", Value::Null).await, StatusCode::CREATED).await;
     let path = format!("/api/judgments/{}", demo["id"].as_str().unwrap());
     let citation = demo["citations"].as_array().unwrap().iter().find(|citation| citation["raw"] == "(2017) 8 SCC 746").unwrap();

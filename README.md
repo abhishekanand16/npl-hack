@@ -14,13 +14,11 @@ cp -n .env.example .env
 
 On Windows PowerShell, use `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`. Windows builds also need the MSVC linker from the Visual Studio C++ Build Tools: `winget install Microsoft.VisualStudio.2022.BuildTools` with the "Desktop development with C++" workload.
 
-In VS Code, open `.env` and fill in the keys you want to use. NyayaBrief reads the file on startup. Exported environment variables take precedence. [Get a Gemini API key](https://aistudio.google.com/apikey)
+In VS Code, open `.env` and fill in the keys you want to use. NyayaBrief reads the file on startup. Exported environment variables take precedence.
 
 | Setting | What it does |
 | --- | --- |
-| `GEMINI_API_KEY` | Enables Gemini in the model picker. |
-| `GEMINI_MODEL` | Overrides the Gemini default, `gemini-3.8-flash`. |
-| `OPENAI_API_KEY` | Enables OpenAI in the model picker. |
+| `OPENAI_API_KEY` | Enables AI briefs, follow-up questions, and citation suggestions. |
 | `OPENAI_MODEL` | Overrides the OpenAI default, `gpt-6-luna`. Choose a model that supports Structured Outputs in the Responses API. |
 
 GPT-6 Luna uses low reasoning effort by default in NyayaBrief. OpenAI's standard rates are $0.10 per million uncached input tokens and $0.50 per million output tokens. A request with 20,000 input tokens and 1,000 output tokens costs about $0.0025 at those rates. [GPT-6 Luna pricing](https://developers.openai.com/api/docs/models/gpt-6-luna)
@@ -29,17 +27,19 @@ GPT-6 Luna uses low reasoning effort by default in NyayaBrief. OpenAI's standard
 cargo run --release
 ```
 
-Open the local app and click **Try demo** to load a fictional judgment. Text extraction, the ledger, and the citation checker work with both key fields blank. Restart the server after changing `.env`. [Open NyayaBrief](http://127.0.0.1:3000)
+Open the local app and click **Try demo** to load a fictional judgment. Text extraction, the ledger, and the citation checker work with the key field blank. Restart the server after changing `.env`. [Open NyayaBrief](http://127.0.0.1:3000)
 
-**Generate brief** starts the first model request. Switching language or model loads a cached brief when one is available and lets you generate it otherwise. The **AI model** picker applies to briefs, follow-up questions, and citation suggestions. It starts on Gemini when configured. With both providers configured, choose **Auto** to try OpenAI once if Gemini is rate-limited or unavailable. Selecting Gemini or OpenAI keeps requests on that provider.
+**Generate brief** starts the first AI request. Switching languages loads a cached brief when available. The server uses the OpenAI model configured in `.env`.
 
-The tests use a synthetic judgment and local mocks for Gemini and OpenAI.
+The tests use a synthetic judgment and a local OpenAI mock.
 
 ```sh
 cargo test
 ```
 
 ## Demo with a public judgment
+
+[Six-minute presentation walkthrough](docs/demo.md)
 
 1. Use a text-based Supreme Court judgment. A document with 15–40 pages is a practical demo size. Try the 18-page judgment `2025 INSC 1086`. [Download the judgment](https://api.sci.gov.in/supremecourt/2025/12633/12633_2025_4_1501_64074_Judgement_09-Sep-2025.pdf)
 2. Upload the PDF and open **Citations**. Search for `2022 SCC Online NCLAT 245`, open the source passage, and use **Open PDF page** to inspect the original.
@@ -66,13 +66,16 @@ Identical uploads reuse the parsed judgment and completed briefs while cached. C
 ```zsh
 cargo run --release -- --benchmark 12
 cargo run --release -- --benchmark-retrieval
+cargo run --release -- eval fixtures/test-pdfs
 ```
 
-The first command reports p50 and p95 server-side processing times for all 10 bundled PDFs, including repeat uploads. The second checks the top six passages for 24 labelled answerable questions. Set `NYAYABRIEF_PROFILE=1` to print stage timings and details on retrieval misses.
+The first command reports p50 and p95 server-side processing times for all 10 bundled PDFs, including repeat uploads. The second checks the top six passages for 24 labelled answerable questions. The last command reports offline citation coverage and verification on the bundled PDFs. [Detailed citation evaluation](docs/evaluation/r8-coverage-and-summary-check.md)
+
+Set `NYAYABRIEF_PROFILE=1` to print stage timings and details on retrieval misses.
 
 In a 12-run release benchmark on the development Mac, p95 ledger processing was 57–255 ms for the 15–40 page fixtures and under 5 ms for repeat uploads across all 10 PDFs. These timings exclude HTTP upload and browser rendering. The top six passages contained all labelled evidence for 24 of 24 answerable questions.
 
-With working provider credentials, `--benchmark-negatives` evaluates withholding on six unsupported questions and `--benchmark-models 3` compares full and compact summary inputs. These commands make live API calls. Full context remains the default while the compact prompts are evaluated.
+With an OpenAI API key, `--benchmark-negatives` evaluates withholding on six unsupported questions and `--benchmark-models 3` compares full and compact summary inputs. These commands make live API calls. Full context remains the default while the compact prompts are evaluated.
 
 ### NLP course mapping
 
@@ -86,4 +89,4 @@ With working provider credentials, `--benchmark-negatives` evaluates withholding
 
 ### Scope and privacy
 
-NyayaBrief is for study purposes only. Use public judgments and read the cited passages in the original judgment to assess what the court held. English briefs and citation suggestions send extracted judgment text to the selected provider. Hindi translation sends the checked English brief. Follow-up questions send the question and retrieved passages. Auto can send the same material to OpenAI after Gemini is unavailable.
+NyayaBrief is for study purposes only. Use public judgments and read the cited passages in the original judgment to assess what the court held. English briefs and citation suggestions send extracted judgment text to OpenAI. Hindi translation sends the checked English brief. Follow-up questions send the question and retrieved passages.

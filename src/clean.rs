@@ -29,6 +29,10 @@ static NUMBERED_PARAGRAPH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[0-9]{1,3}(?:\.[0-9]{1,2})?\.|\((?:[0-9]{1,3}|[a-z]{1,2}|[ivxl]{1,5})\))\s").unwrap());
 static PAGE_LABEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bpage\s+[0-9]+(?:\s+of\s+[0-9]+)?$").unwrap());
+/// The Digital SCR running header: the volume citation with the page number before or after it.
+static SCR_VOLUME_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[0-9]{1,4}\s+)?(?P<volume>\[[0-9]{4}\]\s+[0-9]{1,2}\s+S\.\s?C\.\s?R\.)(?:\s+[0-9]{1,4})?$").unwrap()
+});
 
 fn normalize_characters(text: &str) -> String {
     let text = text
@@ -58,7 +62,11 @@ fn header_key(line: &str) -> Option<String> {
         && (key.contains(" v. ") || key.contains(" versus ") || key.starts_with("thr. lrs")))
         || line.split_once(" v. ").or_else(|| line.split_once(" versus "))
             .is_some_and(|(left, right)| uppercase(left) && uppercase(right));
-    (key.starts_with("supreme court reports") || caption).then(|| key.to_owned())
+    if SCR_VOLUME_HEADER.is_match(line.trim()) {
+        // "1076 [2025] 3 S.C.R." and "[2024] 11 S.C.R. 2283": one key whatever the page number.
+        return Some(SCR_VOLUME_HEADER.replace(line.trim(), "$volume").to_lowercase());
+    }
+    (key.starts_with("supreme court reports") || key.starts_with("digital supreme court reports") || caption).then(|| key.to_owned())
 }
 
 fn edge_lines(lines: &[String]) -> impl Iterator<Item = usize> + '_ {
@@ -275,6 +283,20 @@ mod tests {
     fn normalizes_word_dashes_and_ligatures_but_keeps_spaced_dashes() {
         let cleaned = clean_pages(vec!["predecessors\u{2013}in\u{2013}interest \u{fb01}led; Laxmi Works \u{2013} (1995) 3 SCC 583".to_owned()]);
         assert_eq!(cleaned[0], "predecessors-in-interest filed; Laxmi Works \u{2013} (1995) 3 SCC 583");
+    }
+
+    #[test]
+    fn removes_digital_scr_volume_headers_with_page_numbers() {
+        let pages: Vec<String> = (1070..1078)
+            .map(|number| {
+                let header = if number % 2 == 0 { format!("{number} [2025] 3 S.C.R.") } else { format!("[2025] 3 S.C.R. {number}") };
+                let mut lines = vec![header];
+                lines.extend(body(number, 8));
+                lines.join("\n")
+            })
+            .collect();
+        let cleaned = clean_pages(pages);
+        assert!(cleaned[1..].iter().all(|page| !page.contains("S.C.R.")), "{cleaned:#?}");
     }
 
     #[test]

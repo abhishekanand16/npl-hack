@@ -14,23 +14,6 @@ pub(crate) struct OpenAi {
     authorization: header::HeaderValue,
 }
 
-// The shared schemas use Gemini's type names. OpenAI requires lowercase
-// JSON Schema types and closed objects for strict structured output.
-fn make_strict_schema(schema: &mut Value) {
-    if let Some(kind) = schema["type"].as_str() {
-        schema["type"] = Value::String(kind.to_ascii_lowercase());
-    }
-    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        for property in properties.values_mut() {
-            make_strict_schema(property);
-        }
-        schema["additionalProperties"] = Value::Bool(false);
-    }
-    if let Some(items) = schema.get_mut("items") {
-        make_strict_schema(items);
-    }
-}
-
 fn parse_response<T: DeserializeOwned>(envelope: &Value) -> Option<T> {
     if envelope["status"] != "completed" {
         return None;
@@ -83,11 +66,10 @@ impl OpenAi {
         instruction: &str,
         input: &str,
         output: Output,
-        mut schema: Value,
+        schema: Value,
         max_tokens: usize,
         usage: &mut Usage,
     ) -> Result<T, ModelError> {
-        make_strict_schema(&mut schema);
         let (name, max_output_tokens) = match output {
             Output::Brief => ("judgment_brief", max_tokens),
             Output::Translation => ("brief_translation", max_tokens),

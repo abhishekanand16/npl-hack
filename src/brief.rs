@@ -14,6 +14,11 @@ use std::{collections::{HashMap, HashSet}, sync::LazyLock, time::Instant};
 static ID_PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Zs}\t]*\[[0-9]{1,3}(?:\s*,\s*[0-9]{1,3})*\]").unwrap());
 
+/// Party role labels copied into a case title: "AMIT NEHRA & ANR. …APPELLANT(S) VERSUS …".
+static ROLE_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s*(?:[.…·_]{2,}|…)\s*(?:appellants?|petitioners?|respondents?|applicants?|plaintiffs?|defendants?|complainants?|accused)(?:\s*\(\s*s\s*\))?\.?").unwrap()
+});
+
 fn strip_placeholders(text: &str) -> String {
     ID_PLACEHOLDER.replace_all(text, "").trim().to_owned()
 }
@@ -154,6 +159,8 @@ impl BriefResponse {
             date: check_field(&mut metadata.date, true),
             bench: check_field(&mut metadata.bench, true),
         };
+        metadata.case_title = ROLE_LABEL.replace_all(&metadata.case_title, "")
+            .split_whitespace().collect::<Vec<_>>().join(" ");
 
         let mut used = HashSet::<(CitationKind, String)>::new();
         let mut invented = HashSet::<(CitationKind, String)>::new();
@@ -336,7 +343,7 @@ impl AnswerResponse {
             let texts: Vec<_> = result.passages.iter().filter(|passage| ids.contains(&passage.id))
                 .map(|passage| passage.text.as_str()).collect();
             let aliases = judgment.verifier.aliases().clone();
-            let source_ledger = crate::citations::extract_ledger_with(&texts, &aliases);
+            let source_ledger = crate::citations::extract_passage_ledger(&texts, &aliases);
             let pages: Vec<_> = texts.into_iter().map(str::to_owned).collect();
             let passage_verifier = crate::verify::Verifier::with_aliases(&pages, &source_ledger, aliases);
             let in_passages = passage_verifier.check(&pages, &answer);
@@ -355,6 +362,13 @@ impl AnswerResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_party_role_labels_from_case_titles() {
+        let title = "AMIT NEHRA & ANR. …APPELLANT(S) VERSUS PAWAN KUMAR GARG & ORS. …RESPONDENT(S)";
+        assert_eq!(super::ROLE_LABEL.replace_all(title, ""), "AMIT NEHRA & ANR. VERSUS PAWAN KUMAR GARG & ORS.");
+        assert_eq!(super::ROLE_LABEL.replace_all("X LTD ...Appellants versus Y", ""), "X LTD versus Y");
+    }
 
     #[test]
     fn strips_ledger_id_placeholders_but_keeps_bracketed_years() {

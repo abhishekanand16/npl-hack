@@ -51,7 +51,6 @@ pub(crate) fn millis(duration: Duration) -> f64 {
 }
 
 impl Judgment {
-    #[cfg(test)]
     pub(crate) fn new(pages: Vec<String>) -> Self {
         Self::build(pages, &mut LocalTiming::default())
     }
@@ -137,9 +136,8 @@ impl Document {
 
     async fn english(self: &Arc<Self>, models: Models, model: ModelId) -> CheckedBrief {
         let document = Arc::clone(self);
-        let provider = model.provider;
         self.run_brief(BriefKey::new(model, Language::En), async move {
-            let draft = models.summarise(&document.judgment, provider, ContextMode::Full, &mut ModelMetrics::default()).await?;
+            let draft = models.summarise(&document.judgment, ContextMode::Full, &mut ModelMetrics::default()).await?;
             tokio::task::spawn_blocking(move || Arc::new(BriefResponse::check(&document.judgment, draft)))
                 .await.map_err(|_| ModelError::InvalidResponse)
         }).await
@@ -152,9 +150,8 @@ impl Document {
         let document = Arc::clone(self);
         let key = BriefKey::new(model.clone(), language);
         self.run_brief(key, async move {
-            let provider = model.provider;
             let english = document.english(models.clone(), model).await?;
-            let translation = models.translate(&english, provider).await?;
+            let translation = models.translate(&english).await?;
             tokio::task::spawn_blocking(move || {
                 english.translate(&document.judgment, translation).map(Arc::new).ok_or(ModelError::InvalidResponse)
             }).await.map_err(|_| ModelError::InvalidResponse)?

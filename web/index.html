@@ -42,21 +42,12 @@
           <input id="file-input" type="file" accept=".pdf,.txt,application/pdf,text/plain" hidden>
         </div>
         <p class="status upload-status" id="upload-status" role="status"></p>
-        <div class="model-picker">
-          <label for="model-select">AI model</label>
-          <select id="model-select" aria-label="AI model" aria-describedby="model-hint" disabled>
-            <option value="" selected disabled hidden>Select a model</option>
-            <option value="gemini" disabled>Gemini</option>
-            <option value="openai" disabled>OpenAI</option>
-            <option value="auto" disabled>Auto · provider fallback</option>
-          </select>
-        </div>
         <div class="languages" id="languages" role="group" aria-label="Brief language" hidden>
           <button type="button" data-language="en" aria-pressed="true">English</button>
           <button type="button" data-language="hi" aria-pressed="false"><span lang="hi">हिन्दी</span></button>
         </div>
-        <p class="status model-hint" id="model-hint" role="status">Checking available models…</p>
-        <p class="upload-note">Use public judgments. AI requests send source text or brief excerpts to the selected provider.</p>
+        <p class="status ai-status" id="ai-status" role="status"></p>
+        <p class="upload-note">Use public judgments. AI features send relevant text to OpenAI.</p>
       </div>
     </section>
 

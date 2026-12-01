@@ -5,8 +5,7 @@ const dropZone = $("#drop-zone");
 const fileName = $("#file-name");
 const fileDetails = $("#file-details");
 const uploadStatus = $("#upload-status");
-const modelSelect = $("#model-select");
-const modelHint = $("#model-hint");
+const aiStatus = $("#ai-status");
 const languageButtons = [...document.querySelectorAll("[data-language]")];
 const workspace = $("#workspace");
 const tabs = [...document.querySelectorAll("[data-view]")];
@@ -54,7 +53,6 @@ const fileHint = "PDF or UTF-8 text · up to 20 MB";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const numbers = new Intl.NumberFormat();
-const providers = { gemini: "Gemini", openai: "OpenAI" };
 const sectionKeys = ["facts", "issues", "arguments", "decision", "reasoning"];
 const kindLabels = {
   reporter: "Reporter", neutral: "Neutral citation", manu: "MANU identifier",
@@ -80,6 +78,7 @@ const labels = {
 };
 
 const state = {
+  aiAvailable: false,
   judgment: null,
   pdfUrl: null,
   language: "en",
@@ -137,37 +136,22 @@ function postJson(value, signal) {
 }
 
 function modelCaption(result) {
-  if (!result.model) return "";
-  const model = `${providers[result.model.provider]} · ${result.model.id}`;
-  return result.fallback_from
-    ? `${model} · ${providers[result.fallback_from]} was unavailable`
-    : model;
+  return result.model ? `OpenAI · ${result.model.id}` : "";
 }
 
-async function loadModelOptions() {
+async function loadAiAvailability() {
   try {
     const models = await api("/api/models", { cache: "no-store" });
-    for (const option of modelSelect.options) {
-      if (option.value === "auto") {
-        option.disabled = !models.gemini || !models.openai;
-      } else if (option.value) {
-        const model = models[option.value];
-        option.disabled = !model;
-        if (model) option.textContent += ` · ${model}`;
-      }
-    }
-    const firstModel = [...modelSelect.options].find(option => !option.disabled);
-    if (firstModel) {
-      modelSelect.value = firstModel.value;
-      modelSelect.disabled = false;
-    }
-    setStatus(modelHint, firstModel ? "" : "Add a Gemini or OpenAI key in .env to enable AI features.");
+    state.aiAvailable = Boolean(models.openai);
+    setStatus(aiStatus, state.aiAvailable ? "" : "Add OPENAI_API_KEY in .env and restart to enable AI features.");
   } catch {
-    setStatus(modelHint, "Model choices could not be loaded. Refresh to try again.", "error");
+    setStatus(aiStatus, "AI availability could not be checked. Refresh to try again.", "error");
   }
   if (state.judgment) {
-    clearAnswer();
     renderLedger();
+    if (!state.question && questionResults.hidden) {
+      setStatus(questionStatus, state.aiAvailable ? "" : "Paste an exact citation to find its source.");
+    }
     void loadBrief();
   }
 }
@@ -426,14 +410,12 @@ async function loadBrief(generate = false) {
     button.setAttribute("aria-pressed", String(button.dataset.language === state.language));
   }
   if (!state.judgment) return;
-  const model = modelSelect.value;
-  if (!model) {
-    setStatus(briefStatus, "The citation ledger and checker are ready. Set up an AI model to write a brief.");
+  if (!state.aiAvailable) {
+    setStatus(briefStatus, "The citation ledger and checker are ready. Configure OpenAI to generate a brief.");
     return;
   }
   const language = state.language;
-  const cacheKey = `${model}:${language}`;
-  const cached = state.briefs.get(cacheKey);
+  const cached = state.briefs.get(language);
   if (cached) {
     renderBrief(cached, language);
     return;
@@ -455,13 +437,13 @@ async function loadBrief(generate = false) {
   }
   generateBrief.textContent = "Generate brief";
   try {
-    const query = new URLSearchParams({ lang: language, model });
+    const query = new URLSearchParams({ lang: language });
     const brief = await api(judgmentPath(`summarise?${query}`), {
       method: generate ? "POST" : "GET", signal: controller.signal, cache: "no-store",
     });
     if (state.summary !== controller) return;
     if (brief) {
-      state.briefs.set(cacheKey, brief);
+      state.briefs.set(language, brief);
       renderBrief(brief, language);
     } else {
       setStatus(briefStatus, state.visibleBrief
@@ -571,7 +553,7 @@ function renderLedger() {
   for (const button of ledgerViews) button.setAttribute("aria-pressed", String(button.dataset.ledgerView === state.ledgerView));
   $("#source-filters").hidden = audit;
   auditFilters.hidden = !audit;
-  suggestButton.hidden = audit || !modelSelect.value;
+  suggestButton.hidden = audit || !state.aiAvailable;
   suggestButton.disabled = Boolean(state.suggest);
   suggestStatus.hidden = audit;
   rejectedSuggestions.hidden = audit || !$("#rejected-list").children.length;
@@ -607,7 +589,7 @@ function clearAnswer() {
   askButton.disabled = false;
   questionResults.replaceChildren();
   questionResults.hidden = true;
-  setStatus(questionStatus, modelSelect.value ? "" : "Paste an exact citation to find its source.");
+  setStatus(questionStatus, state.aiAvailable ? "" : "Paste an exact citation to find its source.");
 }
 
 function showJudgment(judgment, name, file) {
@@ -748,7 +730,7 @@ questionForm.addEventListener("submit", async event => {
   questionResults.hidden = true;
   setStatus(questionStatus, "Finding relevant passages…", "busy");
   try {
-    const result = await api(judgmentPath("ask"), postJson({ question, model: modelSelect.value || "auto" }, controller.signal));
+    const result = await api(judgmentPath("ask"), postJson({ question }, controller.signal));
     if (state.question !== controller) return;
     setStatus(questionStatus, "");
     renderAnswer(result);
@@ -789,14 +771,13 @@ checkForm.addEventListener("submit", async event => {
 });
 
 suggestButton.addEventListener("click", async () => {
-  if (!state.judgment || state.suggest || !modelSelect.value) return;
+  if (!state.judgment || state.suggest || !state.aiAvailable) return;
   const controller = new AbortController();
   state.suggest = controller;
   suggestButton.disabled = true;
   setStatus(suggestStatus, "Finding missed citations and checking them against the judgment…", "busy");
   try {
-    const query = new URLSearchParams({ model: modelSelect.value });
-    const report = await api(judgmentPath(`suggest?${query}`), { method: "POST", signal: controller.signal });
+    const report = await api(judgmentPath("suggest"), { method: "POST", signal: controller.signal });
     if (state.suggest !== controller) return;
     state.ledger.push(...report.found.map(citation => ({ ...citation, suggested: true })));
     const counts = [
@@ -904,11 +885,6 @@ dropZone.addEventListener("drop", event => {
 });
 generateBrief.addEventListener("click", () => void loadBrief(true));
 printBrief.addEventListener("click", () => window.print());
-modelSelect.addEventListener("change", () => {
-  clearAnswer();
-  renderLedger();
-  void loadBrief();
-});
 for (const button of languageButtons) {
   button.addEventListener("click", () => {
     if (button.dataset.language === state.language) return;
@@ -916,4 +892,4 @@ for (const button of languageButtons) {
     void loadBrief();
   });
 }
-void loadModelOptions();
+void loadAiAvailability();

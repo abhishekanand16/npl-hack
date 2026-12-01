@@ -1,7 +1,6 @@
 use crate::{
     brief::{BriefResponse, DraftAnswer, DraftBrief, Translation},
     citations::Citation,
-    gemini::Gemini,
     openai::OpenAi,
     provider::{ProviderClient, Usage},
     retrieve::Passage,
@@ -27,29 +26,15 @@ const QUESTION_INSTRUCTION: &str = "Answer the user's question only from the sup
 
 #[derive(Clone)]
 pub(crate) struct Models {
-    gemini: Option<Gemini>,
     openai: Option<OpenAi>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ModelChoice {
-    #[default]
-    Auto,
-    Gemini,
-    OpenAi,
 }
 
 #[derive(Serialize)]
 pub(crate) struct ModelOptions<'a> {
-    gemini: Option<&'a str>,
     openai: Option<&'a str>,
 }
 
-enum Generation<'a> {
-    Gemini(&'a Gemini),
-    OpenAi(&'a OpenAi),
-}
+struct Generation<'a>(&'a OpenAi);
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,7 +62,7 @@ const CITATION_INSTRUCTION: &str = "List the legal citations in this Indian judg
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ModelError {
-    NotConfigured(ModelChoice),
+    NotConfigured,
     RateLimited,
     Unavailable,
     Rejected,
@@ -86,7 +71,7 @@ pub(crate) enum ModelError {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct ModelId {
-    pub provider: ModelChoice,
+    pub provider: &'static str,
     pub id: String,
 }
 
@@ -95,8 +80,6 @@ pub(crate) struct ModelResult<T> {
     #[serde(flatten)]
     pub result: T,
     pub model: ModelId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback_from: Option<ModelChoice>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -203,19 +186,19 @@ fn citations_in_window<'a>(citations: &'a [Citation], pages: &[PageSlice<'_>]) -
 
 fn brief_schema() -> Value {
     let bullet = json!({
-        "type": "OBJECT",
-        "properties": {"text": {"type": "STRING"}, "citation_ids": {"type": "ARRAY", "items": {"type": "INTEGER"}}},
+        "type": "object", "additionalProperties": false,
+        "properties": {"text": {"type": "string"}, "citation_ids": {"type": "array", "items": {"type": "integer"}}},
         "required": ["text", "citation_ids"]
     });
     let mut argument = bullet.clone();
-    argument["properties"]["side"] = json!({"type": "STRING", "enum": ["petitioner", "respondent"]});
+    argument["properties"]["side"] = json!({"type": "string", "enum": ["petitioner", "respondent"]});
     argument["required"] = json!(["side", "text", "citation_ids"]);
-    let bullets = json!({"type": "ARRAY", "items": bullet});
+    let bullets = json!({"type": "array", "items": bullet});
     json!({
-        "type": "OBJECT",
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "case_title": {"type": "STRING"}, "court": {"type": "STRING"}, "date": {"type": "STRING"}, "bench": {"type": "STRING"},
-            "facts": bullets, "issues": bullets, "arguments": {"type": "ARRAY", "items": argument}, "decision": bullets, "reasoning": bullets
+            "case_title": {"type": "string"}, "court": {"type": "string"}, "date": {"type": "string"}, "bench": {"type": "string"},
+            "facts": bullets, "issues": bullets, "arguments": {"type": "array", "items": argument}, "decision": bullets, "reasoning": bullets
         },
         "required": ["case_title", "court", "date", "bench", "facts", "issues", "arguments", "decision", "reasoning"]
     })
@@ -223,10 +206,10 @@ fn brief_schema() -> Value {
 
 fn translation_schema() -> Value {
     json!({
-        "type": "OBJECT",
-        "properties": {"translations": {"type": "ARRAY", "items": {
-            "type": "OBJECT",
-            "properties": {"id": {"type": "INTEGER"}, "text": {"type": "STRING"}},
+        "type": "object", "additionalProperties": false,
+        "properties": {"translations": {"type": "array", "items": {
+            "type": "object", "additionalProperties": false,
+            "properties": {"id": {"type": "integer"}, "text": {"type": "string"}},
             "required": ["id", "text"]
         }}},
         "required": ["translations"]
@@ -235,11 +218,11 @@ fn translation_schema() -> Value {
 
 fn citations_schema() -> Value {
     json!({
-        "type": "OBJECT",
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "citations": {"type": "ARRAY", "items": {
-                "type": "OBJECT",
-                "properties": {"text": {"type": "STRING"}, "page": {"type": "INTEGER"}},
+            "citations": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false,
+                "properties": {"text": {"type": "string"}, "page": {"type": "integer"}},
                 "required": ["text", "page"]
             }}
         },
@@ -249,10 +232,10 @@ fn citations_schema() -> Value {
 
 fn answer_schema() -> Value {
     json!({
-        "type": "OBJECT",
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "answered": {"type": "BOOLEAN"}, "answer": {"type": "STRING"},
-            "passage_ids": {"type": "ARRAY", "items": {"type": "INTEGER"}}
+            "answered": {"type": "boolean"}, "answer": {"type": "string"},
+            "passage_ids": {"type": "array", "items": {"type": "integer"}}
         },
         "required": ["answered", "answer", "passage_ids"]
     })
@@ -274,11 +257,7 @@ fn file_setting<'a>(name: &str, dotenv: &'a str) -> Option<&'a str> {
 
 impl Generation<'_> {
     fn id(&self) -> ModelId {
-        let (provider, id) = match self {
-            Self::Gemini(gemini) => (ModelChoice::Gemini, gemini.model()),
-            Self::OpenAi(openai) => (ModelChoice::OpenAi, openai.model()),
-        };
-        ModelId { provider, id: id.to_owned() }
+        ModelId { provider: "openai", id: self.0.model().to_owned() }
     }
 
     async fn generate<T: DeserializeOwned>(
@@ -298,10 +277,7 @@ impl Generation<'_> {
         };
         let start = Instant::now();
         let mut usage = Usage::default();
-        let result = match self {
-            Self::Gemini(gemini) => gemini.generate(instruction, &input, output, &schema, max_tokens, &mut usage).await,
-            Self::OpenAi(openai) => openai.generate(instruction, &input, output, schema, max_tokens, &mut usage).await,
-        };
+        let result = self.0.generate(instruction, &input, output, schema, max_tokens, &mut usage).await;
         let call = CallMetrics {
             model: self.id(), operation: output, elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             input_bytes: instruction.len() + input.len(), usage, success: result.is_ok(),
@@ -330,68 +306,36 @@ impl Models {
             .redirect(Policy::none())
             .build()?);
         Ok(Self {
-            gemini: Gemini::new(client.clone(), setting("GEMINI_API_KEY"), setting("GEMINI_MODEL")),
             openai: OpenAi::new(client, setting("OPENAI_API_KEY"), setting("OPENAI_MODEL")),
         })
     }
 
     pub(crate) fn options(&self) -> ModelOptions<'_> {
         ModelOptions {
-            gemini: self.gemini.as_ref().map(Gemini::model),
             openai: self.openai.as_ref().map(OpenAi::model),
         }
     }
 
-    fn generation(&self, choice: ModelChoice) -> Result<Generation<'_>, ModelError> {
-        let gemini = self.gemini.as_ref().map(Generation::Gemini);
-        let openai = self.openai.as_ref().map(Generation::OpenAi);
-        match choice {
-            ModelChoice::Auto => gemini.or(openai),
-            ModelChoice::Gemini => gemini,
-            ModelChoice::OpenAi => openai,
-        }
-        .ok_or(ModelError::NotConfigured(choice))
+    fn generation(&self) -> Result<Generation<'_>, ModelError> {
+        self.openai.as_ref().map(Generation).ok_or(ModelError::NotConfigured)
     }
 
-    pub(crate) fn identity(&self, choice: ModelChoice) -> Result<ModelId, ModelError> {
-        self.generation(choice).map(|generation| generation.id())
-    }
-
-    pub(crate) fn alternate(&self, choice: ModelChoice) -> Option<ModelId> {
-        (matches!(choice, ModelChoice::Auto) && self.gemini.is_some())
-            .then(|| self.identity(ModelChoice::OpenAi).ok()).flatten()
-    }
-
-    pub(crate) async fn run<T, F, Fut>(&self, choice: ModelChoice, operation: F) -> Result<ModelResult<T>, ModelError>
-    where
-        F: Fn(ModelChoice) -> Fut,
-        Fut: Future<Output = Result<T, ModelError>>,
-    {
-        let model = self.identity(choice)?;
-        match operation(model.provider).await {
-            Ok(result) => Ok(ModelResult { result, model, fallback_from: None }),
-            Err(error @ (ModelError::RateLimited | ModelError::Unavailable)) => {
-                let Some(alternate) = self.alternate(choice) else { return Err(error) };
-                let result = operation(alternate.provider).await?;
-                Ok(ModelResult { result, model: alternate, fallback_from: Some(model.provider) })
-            }
-            Err(error) => Err(error),
-        }
+    pub(crate) fn identity(&self) -> Result<ModelId, ModelError> {
+        self.generation().map(|generation| generation.id())
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_providers(gemini: Option<Gemini>, openai: Option<OpenAi>) -> Self {
-        Self { gemini, openai }
+    pub(crate) fn with_test_provider(openai: Option<OpenAi>) -> Self {
+        Self { openai }
     }
 
     pub(crate) async fn summarise(
         &self,
         judgment: &Judgment,
-        choice: ModelChoice,
         context_mode: ContextMode,
         metrics: &mut ModelMetrics,
     ) -> Result<DraftBrief, ModelError> {
-        let generation = self.generation(choice)?;
+        let generation = self.generation()?;
         let instruction = format!("{SUMMARY_INSTRUCTION} Write bullet prose in English.");
         if matches!(context_mode, ContextMode::Compact) {
             let input = compact_input(judgment);
@@ -430,8 +374,8 @@ impl Models {
         generation.generate(&instruction, input, Output::Brief, 8_192, metrics).await
     }
 
-    pub(crate) async fn translate(&self, english: &BriefResponse, choice: ModelChoice) -> Result<Translation, ModelError> {
-        self.generation(choice)?.generate(TRANSLATION_INSTRUCTION, english.translation_input(),
+    pub(crate) async fn translate(&self, english: &BriefResponse) -> Result<Translation, ModelError> {
+        self.generation()?.generate(TRANSLATION_INSTRUCTION, english.translation_input(),
             Output::Translation, 8_192, &mut ModelMetrics::default()).await
     }
 
@@ -439,21 +383,19 @@ impl Models {
         &self,
         question: &str,
         passages: &[Passage],
-        choice: ModelChoice,
     ) -> Result<DraftAnswer, ModelError> {
         let passages: Vec<_> = passages.iter().map(|p| json!({
             "id": p.id, "page": p.page, "paragraph": p.paragraph, "role": p.role, "text": p.text
         })).collect();
-        self.generation(choice)?.generate(QUESTION_INSTRUCTION, json!({"question": question, "passages": passages}), Output::Answer, 4_096, &mut ModelMetrics::default()).await
+        self.generation()?.generate(QUESTION_INSTRUCTION, json!({"question": question, "passages": passages}), Output::Answer, 4_096, &mut ModelMetrics::default()).await
     }
 
     /// Asks the model for citations the ledger missed, one call per window of the judgment.
     pub(crate) async fn suggest_citations(
         &self,
         judgment: &Judgment,
-        choice: ModelChoice,
     ) -> Result<Vec<SuggestedCitation>, ModelError> {
-        let generation = self.generation(choice)?;
+        let generation = self.generation()?;
         let page_markers: usize = (1..=judgment.pages.len()).map(|page| format!("[[PAGE {page}]]\n\n\n").len()).sum();
         let windows = if judgment.char_count + page_markers <= LARGE_DOCUMENT_CHARS {
             vec![full_pages(&judgment.pages).collect()]
@@ -474,7 +416,7 @@ impl Models {
 }
 
 // Keep the full context path as the production default until the corpus comparison
-// passes for both providers. This assembly is used by the A/B benchmark.
+// passes for the configured model. This assembly is used by the A/B benchmark.
 fn compact_input(judgment: &Judgment) -> Value {
     let index = &judgment.evidence;
     let passages: Vec<_> = index.passages().collect();
@@ -530,24 +472,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_model_choice_only_enables_the_selected_provider() {
-        let gemini = Gemini::with_mock(axum::Router::new());
+    fn exposes_only_the_configured_model() {
         let openai = OpenAi::with_mock(axum::Router::new());
-        let models = Models::with_test_providers(Some(gemini), Some(openai.clone()));
-        assert_eq!(serde_json::to_value(models.options()).unwrap(), json!({
-            "gemini": "gemini-3.8-flash", "openai": "gpt-6-luna"
-        }));
-
-        assert!(matches!(models.generation(ModelChoice::default()), Ok(Generation::Gemini(_))));
-        assert!(matches!(models.generation(ModelChoice::Gemini), Ok(Generation::Gemini(_))));
-        assert!(matches!(models.generation(ModelChoice::OpenAi), Ok(Generation::OpenAi(_))));
-
-        let openai_only = Models::with_test_providers(None, Some(openai));
-        assert!(matches!(openai_only.generation(ModelChoice::default()), Ok(Generation::OpenAi(_))));
-        assert!(matches!(
-            openai_only.generation(ModelChoice::Gemini),
-            Err(ModelError::NotConfigured(ModelChoice::Gemini))
-        ));
+        let models = Models::with_test_provider(Some(openai));
+        assert_eq!(serde_json::to_value(models.options()).unwrap(), json!({"openai": "gpt-6-luna"}));
+        assert!(matches!(Models::with_test_provider(None).identity(), Err(ModelError::NotConfigured)));
     }
 
     #[test]
@@ -557,7 +486,6 @@ mod tests {
         assert_eq!(file_setting("OPENAI_API_KEY", example), Some(""));
         assert_eq!(file_setting("OPENAI_API_KEY", &edited), Some("test-key"));
         assert_eq!(file_setting("OPENAI_MODEL", &edited), Some("gpt-6-luna"));
-        assert_eq!(file_setting("GEMINI_MODEL", &edited), None);
     }
 
     #[test]

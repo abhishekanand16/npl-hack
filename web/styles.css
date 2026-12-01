@@ -50,10 +50,10 @@ p { margin: 0; }
 .file-icon span::after { content: ""; display: block; width: 7px; margin: 7px auto 0; border-block: 1px solid currentColor; height: 5px; }
 .file-copy { flex: 1 1 160px; min-width: 0; }
 .file-title { font-weight: 600; overflow-wrap: anywhere; }
-.file-details, .upload-note, .model-hint { color: var(--muted); font-size: .84rem; }
+.file-details, .upload-note, .ai-status { color: var(--muted); font-size: .84rem; }
 .file-actions { display: flex; gap: 7px; flex-wrap: wrap; }
 .upload-note { margin-top: 10px; }
-.upload-status, .model-hint { margin-top: 7px; }
+.upload-status, .ai-status { margin-top: 7px; }
 
 .button {
   display: inline-flex; justify-content: center; align-items: center; min-height: 40px; padding: 6px 13px;
@@ -64,10 +64,7 @@ p { margin: 0; }
 .button-secondary { border-color: var(--strong-line); background: var(--sheet); color: var(--verified); }
 .button-secondary:hover:not(:disabled) { background: var(--tint); border-color: var(--verified); }
 .button-small { min-height: 34px; padding-inline: 10px; font-size: .79rem; }
-.model-picker { display: flex; align-items: center; gap: 8px; margin-top: 12px; min-width: 0; }
-.model-picker label { font-size: .84rem; font-weight: 600; white-space: nowrap; }
-.model-picker select, input { min-width: 0; border: 1px solid var(--strong-line); border-radius: 6px; background: var(--sheet); color: var(--ink); padding: 8px 10px; }
-.model-picker select { width: min(100%, 230px); min-height: 39px; font-size: .86rem; }
+input { min-width: 0; border: 1px solid var(--strong-line); border-radius: 6px; background: var(--sheet); color: var(--ink); padding: 8px 10px; }
 input::placeholder { color: var(--muted); }
 .languages, .switcher { display: inline-flex; width: fit-content; align-items: center; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); }
 .languages button, .switcher button { min-height: 31px; padding: 4px 9px; border: 0; border-radius: 4px; background: transparent; white-space: nowrap; color: var(--muted); font-size: .84rem; font-weight: 500; }
@@ -76,15 +73,14 @@ input::placeholder { color: var(--muted); }
 .has-judgment .intro { display: block; padding: 21px 0 15px; }
 .has-judgment .intro-copy, .has-judgment .upload-note, .has-judgment #demo-button { display: none; }
 .has-judgment .upload-tray {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 14px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 14px;
   padding: 9px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--sheet);
 }
 .has-judgment .drop-zone { flex-wrap: nowrap; gap: 10px; min-height: 48px; padding: 0 3px 0 0; border: 0; border-radius: 4px; }
 .has-judgment .file-icon { flex-basis: 33px; height: 36px; }
 .has-judgment .file-copy { flex: 1 1 0; }
 .has-judgment .file-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .93rem; }
-.has-judgment .model-picker { margin-top: 0; }
-.has-judgment .upload-status, .has-judgment .model-hint { grid-column: 1 / -1; order: 1; margin: 0; }
+.has-judgment .upload-status, .has-judgment .ai-status { grid-column: 1 / -1; order: 1; margin: 0; }
 
 .status:empty, .elapsed:empty { display: none; }
 .status { color: var(--muted); font-size: .88rem; }
@@ -202,7 +198,6 @@ input::placeholder { color: var(--muted); }
 @media (max-width: 960px) {
   .shell { width: calc(100% - 54px); }
   .metrics div { padding-inline: 10px; }
-  .has-judgment .model-picker label { display: none; }
 }
 
 @media (max-width: 760px) {
@@ -217,9 +212,7 @@ input::placeholder { color: var(--muted); }
   .has-judgment .intro { padding-top: 12px; }
   .has-judgment .upload-tray { grid-template-columns: minmax(0, 1fr) auto; gap: 7px; padding: 8px 10px; }
   .has-judgment .drop-zone { grid-column: 1 / -1; }
-  .has-judgment .model-picker { grid-column: 1; }
   .has-judgment .languages { grid-column: 2; }
-  .model-picker select { width: 100%; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metrics div { padding: 7px 10px; }
   .metrics div:nth-child(3) { border-left: 0; }
