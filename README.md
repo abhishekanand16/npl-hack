@@ -6,7 +6,17 @@ NyayaBrief turns an Indian judgment into a five-part study brief with page-level
 
 Install or update stable Rust to 1.92 or newer. [Rust installation](https://rustup.rs/)
 
-From the project directory in your Mac terminal, run the following in zsh. Paste your key at the hidden prompt. [Get a Gemini API key](https://aistudio.google.com/apikey)
+[Get a Gemini API key](https://aistudio.google.com/apikey). The server reads `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) from the environment, or from a `.env` file in the project directory. Variables already exported in the shell take precedence over `.env`. `.env` is git-ignored.
+
+**Option A: `.env` file (any OS)**
+
+```sh
+cp .env.example .env    # Windows PowerShell: Copy-Item .env.example .env
+# edit .env and set GEMINI_API_KEY='...'
+cargo run
+```
+
+**Option B: macOS / Linux (zsh), key typed at a hidden prompt**
 
 ```zsh
 read -rs 'GEMINI_API_KEY?Gemini API key: '
@@ -15,7 +25,16 @@ export GEMINI_API_KEY
 cargo run
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000). Upload `fixtures/mini_judgment.txt` to try the app with a fictional judgment. Text extraction and the ledger also work with `cargo run` alone. Set `GEMINI_API_KEY` to enable brief and answer generation. The server reads exported environment variables. Set `GEMINI_MODEL` to override `gemini-3.8-flash`.
+**Option C: Windows PowerShell, key typed at a hidden prompt**
+
+```powershell
+$env:GEMINI_API_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Gemini API key' -AsSecureString)).Password
+cargo run
+```
+
+Windows builds need the MSVC linker from the Visual Studio C++ Build Tools (`winget install Microsoft.VisualStudio.2022.BuildTools` with the "Desktop development with C++" workload).
+
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000). Upload `fixtures/mini_judgment.txt` to try the app with a fictional judgment. Text extraction and the ledger also work without a key. Set `GEMINI_API_KEY` to enable brief and answer generation. Set `GEMINI_MODEL` to override `gemini-3.8-flash`. If the model is still overloaded (HTTP 429/503) after three retries with backoff, NyayaBrief switches to `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash`).
 
 Run the tests separately. They use a synthetic judgment and a local mock of Gemini, so they require no Gemini key or quota.
 
