@@ -4,8 +4,6 @@ const dropZone = document.querySelector("#drop-zone");
 const fileName = document.querySelector("#file-name");
 const fileDetails = document.querySelector("#file-details");
 const uploadStatus = document.querySelector("#upload-status");
-const modelSelect = document.querySelector("#model-select");
-const modelHint = document.querySelector("#model-hint");
 const ledgerList = document.querySelector("#ledger-list");
 const ledgerMessage = document.querySelector("#ledger-message");
 const metrics = document.querySelector("#metrics");
@@ -92,26 +90,6 @@ async function api(path, options) {
   }
   if (!body) throw new Error("The server returned a response NyayaBrief could not read.");
   return body;
-}
-
-async function loadModelOptions() {
-  try {
-    const models = await api("/api/models", { cache: "no-store" });
-    for (const option of modelSelect.options) {
-      if (!option.value) continue;
-      const model = models[option.value];
-      option.disabled = !model;
-      option.textContent += model ? ` · ${model}` : " · API key needed";
-    }
-    const firstModel = [...modelSelect.options].find(option => !option.disabled);
-    if (firstModel) {
-      modelSelect.value = firstModel.value;
-      modelSelect.disabled = false;
-    }
-    setStatus(modelHint, firstModel ? "" : "Add a Gemini or OpenAI key in .env to enable generation.");
-  } catch {
-    setStatus(modelHint, "Model choices could not be loaded. Refresh to try again.", "error");
-  }
 }
 
 function kanoonLink(text, url, className, citation = text) {
@@ -261,9 +239,7 @@ async function loadBrief(language = state.language) {
   state.summary?.abort();
   state.summary = null;
   retryBrief.hidden = true;
-  const model = modelSelect.value || "auto";
-  const cacheKey = `${model}:${language}`;
-  const cached = state.briefs.get(cacheKey);
+  const cached = state.briefs.get(language);
   if (cached) {
     setStatus(briefStatus, "");
     renderBrief(cached, language);
@@ -277,10 +253,10 @@ async function loadBrief(language = state.language) {
   const writing = language === "hi" ? "Writing and checking the Hindi brief…" : "Writing and checking the brief…";
   setStatus(briefStatus, writing, "busy");
   try {
-    const params = new URLSearchParams({ lang: language, model });
+    const params = new URLSearchParams({ lang: language });
     const brief = await api(`/api/judgments/${state.judgment.id}/summarise?${params}`, { method: "POST", signal: controller.signal });
     if (state.summary !== controller) return;
-    state.briefs.set(cacheKey, brief);
+    state.briefs.set(language, brief);
     renderBrief(brief, language);
     setStatus(briefStatus, "");
   } catch (error) {
@@ -420,7 +396,7 @@ questionForm.addEventListener("submit", async event => {
   try {
     const result = await api(`/api/judgments/${state.judgment.id}/ask`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ question, model: modelSelect.value || "auto" }), signal: controller.signal,
+      body: JSON.stringify({ question }), signal: controller.signal,
     });
     if (state.question !== controller) return;
     setStatus(questionStatus, "");
@@ -469,8 +445,7 @@ suggestButton.addEventListener("click", async () => {
   suggestButton.disabled = true;
   setStatus(suggestStatus, "Asking the AI for missed citations and checking each against the text…", "busy");
   try {
-    const model = modelSelect.value || "auto";
-    const report = await api(`/api/judgments/${state.judgment.id}/suggest?model=${model}`, {
+    const report = await api(`/api/judgments/${state.judgment.id}/suggest`, {
       method: "POST", signal: controller.signal,
     });
     if (state.suggest !== controller) return;
@@ -562,13 +537,8 @@ dropZone.addEventListener("drop", event => {
   }
 });
 retryBrief.addEventListener("click", () => void loadBrief());
-modelSelect.addEventListener("change", () => {
-  clearAnswer();
-  void loadBrief();
-});
 for (const button of languageButtons) {
   button.addEventListener("click", () => {
     if (button.dataset.language !== state.language) void loadBrief(button.dataset.language);
   });
 }
-void loadModelOptions();

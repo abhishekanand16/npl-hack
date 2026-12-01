@@ -3,7 +3,6 @@ mod citations;
 mod eval;
 mod clean;
 mod extract;
-mod gemini;
 mod models;
 mod openai;
 mod retrieve;
@@ -24,7 +23,7 @@ use axum::{
 };
 use brief::{AnswerResponse, BriefResponse, Language};
 use extract::{MAX_FILE_BYTES, extract_pages};
-use models::{ModelChoice, ModelError, Models};
+use models::{ModelError, Models};
 use serde::{Deserialize, Serialize};
 use session::{Judgment, Sessions};
 use std::{path::PathBuf, sync::Arc};
@@ -67,15 +66,7 @@ impl IntoResponse for ApiError {
 impl From<ModelError> for ApiError {
     fn from(error: ModelError) -> Self {
         match error {
-            ModelError::NotConfigured(ModelChoice::Auto) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Set GEMINI_API_KEY or OPENAI_API_KEY on the server and restart NyayaBrief to generate briefs and answers.",
-            ),
-            ModelError::NotConfigured(ModelChoice::Gemini) => Self(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Set GEMINI_API_KEY on the server and restart NyayaBrief to use Gemini.",
-            ),
-            ModelError::NotConfigured(ModelChoice::OpenAi) => Self(
+            ModelError::NotConfigured => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Set OPENAI_API_KEY on the server and restart NyayaBrief to use OpenAI.",
             ),
@@ -174,12 +165,20 @@ async fn model_options(State(state): State<AppState>) -> Response {
     Json(state.models.options()).into_response()
 }
 
+// Older clients can still send their OpenAI or default model setting.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModelParameter {
+    Auto,
+    OpenAi,
+}
+
 #[derive(Deserialize)]
 struct BriefQuery {
     #[serde(default)]
     lang: Language,
-    #[serde(default)]
-    model: ModelChoice,
+    #[serde(rename = "model")]
+    _model: Option<ModelParameter>,
 }
 
 async fn summarise(
@@ -188,9 +187,9 @@ async fn summarise(
     query: Result<Query<BriefQuery>, QueryRejection>,
 ) -> Result<Json<BriefResponse>, ApiError> {
     let Query(query) = query
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi and model=auto, gemini or openai."))?;
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use lang=en or hi. OpenAI is the supported provider."))?;
     let judgment = state.judgment(id)?;
-    let draft = state.models.summarise(&judgment, query.lang, query.model).await?;
+    let draft = state.models.summarise(&judgment, query.lang).await?;
     let brief = tokio::task::spawn_blocking(move || BriefResponse::check(&judgment, draft))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The brief could not be checked."))?;
@@ -200,8 +199,8 @@ async fn summarise(
 #[derive(Deserialize)]
 struct Question {
     question: String,
-    #[serde(default)]
-    model: ModelChoice,
+    #[serde(rename = "model")]
+    _model: Option<ModelParameter>,
 }
 
 #[derive(Deserialize)]
@@ -227,8 +226,8 @@ async fn check_citations(
 
 #[derive(Deserialize)]
 struct SuggestQuery {
-    #[serde(default)]
-    model: ModelChoice,
+    #[serde(rename = "model")]
+    _model: Option<ModelParameter>,
 }
 
 /// Asks the model for citations the ledger missed and keeps only those found in the text.
@@ -237,9 +236,9 @@ async fn suggest_citations(
     Path(id): Path<Uuid>,
     query: Result<Query<SuggestQuery>, QueryRejection>,
 ) -> Result<Json<suggest::SuggestionReport>, ApiError> {
-    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Use model=auto, gemini or openai."))?;
+    query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "OpenAI is the supported provider."))?;
     let judgment = state.judgment(id)?;
-    let suggestions = state.models.suggest_citations(&judgment, query.model).await?;
+    let suggestions = state.models.suggest_citations(&judgment).await?;
     let report = tokio::task::spawn_blocking(move || suggest::admit(&judgment.pages, &judgment.citations, suggestions))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The suggested citations could not be checked."))?;
@@ -252,7 +251,7 @@ async fn ask(
     body: Result<Json<Question>, JsonRejection>,
 ) -> Result<Json<AnswerResponse>, ApiError> {
     let Json(body) = body.map_err(|_| {
-        ApiError(StatusCode::BAD_REQUEST, "Send a question string and an optional model of auto, gemini or openai.")
+        ApiError(StatusCode::BAD_REQUEST, "Send a question string. OpenAI is the supported provider.")
     })?;
     let question = body.question.trim();
     if question.is_empty() || question.chars().take(MAX_QUESTION_CHARS + 1).count() > MAX_QUESTION_CHARS {
@@ -270,7 +269,7 @@ async fn ask(
     if passages.first().is_none_or(|passage| passage.score == 0.0) {
         return Ok(Json(AnswerResponse::withhold(passages)));
     }
-    let draft = state.models.ask(question, &passages, body.model).await?;
+    let draft = state.models.ask(question, &passages).await?;
     Ok(Json(AnswerResponse::check(&judgment, draft, passages)))
 }
 

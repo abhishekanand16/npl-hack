@@ -4,7 +4,7 @@
 
 ## Before the demo
 
-1. Fill `.env` (see the README). Free-tier Gemini keys have a small daily quota: if briefs fail with a rate-limit message, set `GEMINI_MODEL` to a model with quota left (for example `gemini-2.5-flash`) or pick **OpenAI** in the **AI model** menu. Auto uses Gemini when a Gemini key is set, and does not switch providers by itself.
+1. Set `OPENAI_API_KEY` in `.env` and confirm that the OpenAI project has API quota. The server uses GPT-6 Luna unless `OPENAI_MODEL` is set.
 2. `cargo run --release` and open <http://127.0.0.1:3000>.
 3. Keep these fixtures at hand (`fixtures/test-pdfs/`):
    - `scr-2023-10-1155-1173.pdf`: *Universal Sompo v. Suresh Chand Jain*, 19 pages (main demo)
@@ -62,4 +62,4 @@ From [docs/evaluation/r6-evaluation.md](evaluation/r6-evaluation.md), on Supreme
 
 - **"Did you train a model?"** No. The starter datasets are used to evaluate. The NLP is the extraction (legal citation recognition, coreference of "the Act 1986" to its full name), cleaning, BM25 retrieval, fuzzy matching and the verification, which check whatever the LLM writes.
 - **Scanned PDFs?** Rejected with a message; there is no OCR.
-- **Known limits:** a citation split across a page break; foreign and High Court reporter formats; the verifier checks that a citation is in the judgment, not that it is good law.
+- **Known limits:** citation detection covers supported formats. The verifier checks that a citation appears in the source judgment. Its legal authority still needs to be assessed.
