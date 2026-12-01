@@ -12,6 +12,13 @@ const metrics = document.querySelector("#metrics");
 const sourceCount = document.querySelector("#source-count");
 const usedCount = document.querySelector("#used-count");
 const inventedCount = document.querySelector("#invented-count");
+const reviewCount = document.querySelector("#review-count");
+const checker = document.querySelector("#checker");
+const checkForm = document.querySelector("#check-form");
+const checkInput = document.querySelector("#check-input");
+const checkButton = document.querySelector("#check-button");
+const checkStatus = document.querySelector("#check-status");
+const checkResults = document.querySelector("#check-results");
 const languageButtons = [...document.querySelectorAll("[data-language]")];
 const briefStatus = document.querySelector("#brief-status");
 const briefResults = document.querySelector("#brief-results");
@@ -37,11 +44,13 @@ const labels = {
     facts: "Facts", issues: "Issues", arguments: "Arguments", decision: "Decision", reasoning: "Reasoning",
     petitioner: "Petitioner / appellant", respondent: "Respondent", empty: "No points in the brief.",
     source: "Source", weak: "Weak match", invented: "Invented",
+    review: "Needs review", closest: "Closest in judgment",
   },
   hi: {
     facts: "तथ्य", issues: "विचारणीय प्रश्न", arguments: "दलीलें", decision: "निर्णय", reasoning: "न्यायालय का तर्क",
     petitioner: "याचिकाकर्ता / अपीलकर्ता", respondent: "प्रतिवादी", empty: "सारांश में कोई बिंदु नहीं है।",
     source: "स्रोत", weak: "कमज़ोर मिलान", invented: "स्रोत में नहीं मिला",
+    review: "जाँच आवश्यक", closest: "निर्णय में निकटतम",
   },
 };
 
@@ -116,6 +125,8 @@ function setCounts(stats) {
   usedCount.textContent = stats ? numbers.format(stats.used_in_brief) : "—";
   inventedCount.textContent = stats ? numbers.format(stats.invented) : "—";
   inventedCount.classList.toggle("has-invented", Boolean(stats?.invented));
+  reviewCount.textContent = stats ? numbers.format(stats.review ?? 0) : "—";
+  reviewCount.classList.toggle("has-review", Boolean(stats?.review));
 }
 
 function renderLedger(citations) {
@@ -134,6 +145,11 @@ function renderLedger(citations) {
       kanoonLink("Kanoon ↗", citation.kanoon_url, "ledger-link", raw),
     );
     row.append(node("p", "ledger-citation", raw), meta);
+    if (citation.context) {
+      const evidence = node("details", "evidence");
+      evidence.append(node("summary", "", `Source · p. ${citation.pages[0]}`), node("blockquote", "", citation.context));
+      row.append(evidence);
+    }
     rows.append(row);
   }
   ledgerList.append(rows);
@@ -141,8 +157,10 @@ function renderLedger(citations) {
 
 function renderCitationText(bullet, copy, className = "bullet-text") {
   const paragraph = node("p", className);
-  const invented = bullet.invented.map(span => ({ ...span, invented: true }));
-  const spans = invented.concat(bullet.verified.filter(span => !invented.some(fake => span.byte_start < fake.byte_end && fake.byte_start < span.byte_end)));
+  const flagged = bullet.invented.map(span => ({ ...span, status: "invented" }))
+    .concat((bullet.review || []).map(span => ({ ...span, status: "review" })));
+  const overlaps = span => flagged.some(flag => span.byte_start < flag.byte_end && flag.byte_start < span.byte_end);
+  const spans = flagged.concat(bullet.verified.filter(span => !overlaps(span)));
   if (spans.length === 0) {
     paragraph.textContent = bullet.text;
     return paragraph;
@@ -155,8 +173,14 @@ function renderCitationText(bullet, copy, className = "bullet-text") {
     if (span.byte_start < offset || span.byte_end > bytes.length) continue;
     paragraph.append(decoder.decode(bytes.subarray(offset, span.byte_start)));
     const raw = decoder.decode(bytes.subarray(span.byte_start, span.byte_end));
-    if (span.invented) {
+    if (span.status === "invented") {
       paragraph.append(node("mark", "invented-mark", raw), node("span", "inline-flag", copy.invented));
+    } else if (span.status === "review") {
+      const mark = node("mark", "review-mark", raw);
+      const closest = span.closest ? `${copy.closest}: ${span.closest.raw} (p. ${span.closest.pages.join(", ")})` : "";
+      mark.title = closest;
+      paragraph.append(mark, node("span", "inline-flag review-flag", copy.review));
+      if (closest) paragraph.append(node("span", "closest-note", ` (${closest})`));
     } else {
       paragraph.append(kanoonLink(raw, span.kanoon_url, "verified-citation"));
     }
@@ -298,6 +322,10 @@ async function uploadFile(file) {
   retryBrief.hidden = true;
   questionSection.hidden = true;
   questionInput.value = "";
+  checker.hidden = true;
+  checkResults.hidden = true;
+  checkInput.value = "";
+  setStatus(checkStatus, "");
   setStatus(briefStatus, "Waiting for text extraction.");
   setStatus(uploadStatus, "Extracting text and citations…", "busy");
 
@@ -314,6 +342,7 @@ async function uploadFile(file) {
     renderLedger(judgment.citations);
     updateLanguages();
     questionSection.hidden = false;
+    checker.hidden = false;
     void loadBrief();
   } catch (error) {
     if (state.upload !== controller || error.name === "AbortError") return;
@@ -329,11 +358,15 @@ async function uploadFile(file) {
 function renderAnswer(result) {
   const answer = result.withheld
     ? node("p", "answer-text", "Not stated in this judgment.")
-    : renderCitationText({ text: result.answer, invented: [], verified: result.verified }, labels.en, "answer-text");
+    : renderCitationText({ text: result.answer, invented: [], review: [], verified: result.verified }, labels.en, "answer-text");
   questionResults.replaceChildren(answer);
   if (result.invented.length) {
     const citations = [...new Set(result.invented.map(span => span.raw))];
     questionResults.append(node("p", "rejected-citations", `Invented citations in the withheld answer: ${citations.join(", ")}`));
+  }
+  if (result.review?.length) {
+    const citations = [...new Set(result.review.map(span => span.raw))];
+    questionResults.append(node("p", "rejected-citations", `Withheld because these citations only nearly match the judgment: ${citations.join(", ")}`));
   }
   if (result.passages.length) {
     const details = node("details", "passages");
@@ -383,6 +416,55 @@ questionForm.addEventListener("submit", async event => {
       state.question = null;
       askButton.disabled = false;
     }
+  }
+});
+
+function renderCheck(result) {
+  checkResults.replaceChildren();
+  const rows = [
+    ...result.verified.map(span => ({ span, status: "verified", label: "Verified" })),
+    ...result.review.map(span => ({ span, status: "review", label: "Needs review" })),
+    ...result.invented.map(span => ({ span, status: "invented", label: "Not in this judgment" })),
+  ].sort((left, right) => left.span.byte_start - right.span.byte_start);
+  if (!rows.length) {
+    setStatus(checkStatus, "No citation in a supported format was found in that text.", "error");
+    checkResults.hidden = true;
+    return;
+  }
+  for (const { span, status, label } of rows) {
+    const item = node("li", `check-item check-${status}`);
+    const badge = node("span", "check-badge", label);
+    const raw = status === "verified" ? kanoonLink(span.raw, span.kanoon_url, "verified-citation") : node("span", "", span.raw);
+    item.append(badge, raw);
+    const source = span.source_id ? state.judgment.citations.find(citation => citation.id === span.source_id) : null;
+    if (source) item.append(node("p", "check-detail", `p. ${source.pages.join(", ")} · ${source.context}`));
+    if (span.closest) item.append(node("p", "check-detail", `Closest in judgment: ${span.closest.raw} (p. ${span.closest.pages.join(", ")})`));
+    checkResults.append(item);
+  }
+  setStatus(checkStatus, "");
+  checkResults.hidden = false;
+}
+
+checkForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!state.judgment) return;
+  const text = checkInput.value.trim();
+  if (!text) {
+    setStatus(checkStatus, "Paste a citation to check.", "error");
+    checkInput.focus();
+    return;
+  }
+  checkButton.disabled = true;
+  setStatus(checkStatus, "Checking…", "busy");
+  try {
+    const result = await api(`/api/judgments/${state.judgment.id}/check`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }),
+    });
+    renderCheck(result);
+  } catch (error) {
+    setStatus(checkStatus, error.message, "error");
+  } finally {
+    checkButton.disabled = false;
   }
 });
 

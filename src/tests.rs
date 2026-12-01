@@ -224,3 +224,22 @@ async fn gemini_retries_an_overloaded_model_then_uses_the_fallback_model() {
     assert_eq!(overloaded.load(Ordering::SeqCst), 4);
     assert!(fallback_requests.load(Ordering::SeqCst) >= 1);
 }
+
+#[tokio::test]
+async fn check_endpoint_sorts_citations_into_verified_review_and_invented_without_a_model() {
+    let app = serve(router(AppState::new(Models::with_test_providers(None, None)))).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let judgment = upload_example(&client, &app).await;
+    let text = "Tara Sen v. Town Board, (2017) 8 SCC 746; AIR 2014 SC 2765; Kesavananda Bharati v. State of Kerala, (1973) 4 SCC 225.";
+    let checked: Value = client.post(format!("{judgment}/check")).json(&json!({"text": text})).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    let raws = |key: &str| checked[key].as_array().unwrap().iter().map(|span| span["raw"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(raws("verified"), ["Tara Sen v. Town Board", "(2017) 8 SCC 746"]);
+    assert_eq!(raws("review"), ["AIR 2014 SC 2765"]);
+    assert_eq!(checked["review"][0]["closest"]["raw"], "AIR 2014 SC 2756");
+    assert_eq!(checked["review"][0]["closest"]["pages"], json!([2]));
+    assert_eq!(raws("invented"), ["Kesavananda Bharati v. State of Kerala", "(1973) 4 SCC 225"]);
+
+    let empty = client.post(format!("{judgment}/check")).json(&json!({"text": "  "})).send().await.unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+}

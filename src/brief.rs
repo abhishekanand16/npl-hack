@@ -4,8 +4,18 @@ use crate::{
     session::Judgment,
     verify::CitationSpan,
 };
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
+
+/// Ledger ids the model sometimes copies into bullet text ("… Section 23 [7]") although the
+/// prompt forbids it. One to three digits only, so a bracketed year such as "[2019]" is kept.
+static ID_PLACEHOLDER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Zs}\t]*\[[0-9]{1,3}(?:\s*,\s*[0-9]{1,3})*\]").unwrap());
+
+fn strip_placeholders(text: &str) -> String {
+    ID_PLACEHOLDER.replace_all(text, "").trim().to_owned()
+}
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -84,6 +94,7 @@ struct CheckedBullet {
     text: String,
     citation_ids: Vec<usize>,
     verified: Vec<CitationSpan>,
+    review: Vec<CitationSpan>,
     invented: Vec<CitationSpan>,
     evidence: Option<Passage>,
     grounding: Grounding,
@@ -100,6 +111,7 @@ struct CheckedArgument {
 struct Stats {
     source_citations: usize,
     used_in_brief: usize,
+    review: usize,
     invented: usize,
 }
 
@@ -128,24 +140,27 @@ impl BriefResponse {
 
         let mut used = HashSet::<(CitationKind, String)>::new();
         let mut invented = HashSet::<(CitationKind, String)>::new();
+        let mut review = HashSet::<(CitationKind, String)>::new();
         let mut check = |bullet: DraftBullet| -> Option<CheckedBullet> {
-            if bullet.text.trim().is_empty() {
+            let text = strip_placeholders(&bullet.text);
+            if text.is_empty() {
                 return None;
             }
-            let checked = judgment.verifier.check(&judgment.pages, &bullet.text);
+            let checked = judgment.verifier.check(&judgment.pages, &text);
             used.extend(checked.verified.iter().map(|span| (span.kind, span.key.clone())));
+            review.extend(checked.review.iter().map(|span| (span.kind, span.key.clone())));
             invented.extend(checked.invented.iter().map(|span| (span.kind, span.key.clone())));
             let mut citation_ids: Vec<_> = checked.verified.iter().filter_map(|span| span.source_id).collect();
             citation_ids.sort_unstable();
             citation_ids.dedup();
-            let evidence = judgment.evidence.rank(&bullet.text, 1).into_iter().next();
+            let evidence = judgment.evidence.rank(&text, 1).into_iter().next();
             let grounding = if evidence.as_ref().is_some_and(|passage| passage.score >= STRONG_SCORE) {
                 Grounding::Strong
             } else {
                 Grounding::Weak
             };
             Some(CheckedBullet {
-                text: bullet.text, citation_ids, verified: checked.verified, invented: checked.invented, evidence, grounding,
+                text, citation_ids, verified: checked.verified, review: checked.review, invented: checked.invented, evidence, grounding,
             })
         };
 
@@ -158,7 +173,12 @@ impl BriefResponse {
             }).collect(),
             decision: draft.decision.into_iter().filter_map(&mut check).collect(),
             reasoning: draft.reasoning.into_iter().filter_map(&mut check).collect(),
-            stats: Stats { source_citations: judgment.citations.len(), used_in_brief: used.len(), invented: invented.len() },
+            stats: Stats {
+                source_citations: judgment.citations.len(),
+                used_in_brief: used.len(),
+                review: review.len(),
+                invented: invented.len(),
+            },
         }
     }
 }
@@ -177,23 +197,33 @@ pub(crate) struct AnswerResponse {
     passage_ids: Vec<usize>,
     passages: Vec<Passage>,
     verified: Vec<CitationSpan>,
+    review: Vec<CitationSpan>,
     invented: Vec<CitationSpan>,
 }
 
 impl AnswerResponse {
     pub(crate) fn withhold(passages: Vec<Passage>) -> Self {
-        Self { answer: None, withheld: true, passage_ids: Vec::new(), passages, verified: Vec::new(), invented: Vec::new() }
+        Self {
+            answer: None, withheld: true, passage_ids: Vec::new(), passages,
+            verified: Vec::new(), review: Vec::new(), invented: Vec::new(),
+        }
     }
 
     pub(crate) fn check(judgment: &Judgment, draft: DraftAnswer, passages: Vec<Passage>) -> Self {
         let mut result = Self::withhold(passages);
-        if !draft.answered || draft.answer.trim().is_empty() {
+        if !draft.answered {
             return result;
         }
-        let checked = judgment.verifier.check(&judgment.pages, &draft.answer);
+        let answer = strip_placeholders(&draft.answer);
+        if answer.is_empty() {
+            return result;
+        }
+        let checked = judgment.verifier.check(&judgment.pages, &answer);
         result.invented = checked.invented;
+        // An answer is a claim about the judgment, so a near-miss citation withholds it too.
+        result.review = checked.review;
         let ids = draft.passage_ids;
-        if !result.invented.is_empty() || ids.is_empty() || !ids.iter().all(|id| result.passages.iter().any(|passage| passage.id == *id && passage.score > 0.0)) {
+        if !result.invented.is_empty() || !result.review.is_empty() || ids.is_empty() || !ids.iter().all(|id| result.passages.iter().any(|passage| passage.id == *id && passage.score > 0.0)) {
             return result;
         }
 
@@ -206,14 +236,40 @@ impl AnswerResponse {
             let source_ledger = crate::citations::extract_ledger_with(&texts, &aliases);
             let pages: Vec<_> = texts.into_iter().map(str::to_owned).collect();
             let passage_verifier = crate::verify::Verifier::with_aliases(&pages, &source_ledger, aliases);
-            if !passage_verifier.check(&pages, &draft.answer).invented.is_empty() {
+            let in_passages = passage_verifier.check(&pages, &answer);
+            if !in_passages.invented.is_empty() || !in_passages.review.is_empty() {
                 return result;
             }
         }
-        result.answer = Some(draft.answer);
+        result.answer = Some(answer);
         result.withheld = false;
         result.verified = checked.verified;
         result.passage_ids = result.passages.iter().filter(|passage| ids.contains(&passage.id)).map(|passage| passage.id).collect();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_ledger_id_placeholders_but_keeps_bracketed_years() {
+        assert_eq!(
+            strip_placeholders("Under Section 23 of the Act [7] and [2019] 5 SCR 391 [10, 11], the appeal lies [3]."),
+            "Under Section 23 of the Act and [2019] 5 SCR 391, the appeal lies."
+        );
+    }
+
+    #[test]
+    fn withholds_an_answer_that_only_contains_placeholders() {
+        let judgment = Judgment::new(vec!["The court dismissed the appeal.".to_owned()]);
+        let passages = judgment.evidence.rank("appeal", 6);
+        let draft = DraftAnswer {
+            answered: true,
+            answer: "[7] [8, 9]".to_owned(),
+            passage_ids: vec![passages[0].id],
+        };
+        assert!(AnswerResponse::check(&judgment, draft, passages).withheld);
     }
 }
