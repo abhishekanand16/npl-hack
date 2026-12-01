@@ -10,6 +10,8 @@ pub(crate) enum CitationKind {
     Manu,
     Party,
     Statute,
+    /// An Act cited by name and year without a section.
+    Act,
     Article,
     CourtRule,
     CaseNumber,
@@ -58,7 +60,14 @@ const SECTION: &str = r"\b(?:sections?|secs?\.?|s\.)\s+";
 const ARTICLE: &str = r"\b(?:articles?|arts?\.?)\s+";
 const NUMBER: &str = r"[0-9]+(?:[-‑]?[A-Z])?\b(?:\s*\(\s*[0-9A-Z]{1,6}\s*\))*";
 const YEAR: &str = r"(?:\s*,?\s*[0-9]{4})?";
-const OTHER_ACT: &str = r"(?:[\p{L}\p{M}][\p{L}\p{M}'’.&/–-]*\s+){1,15}(?:Act|Code)\s*,?\s*[0-9]{4}";
+/// A named Act: starts with a capital, may omit the year ("the Evidence Act").
+/// Lowercase joining words are allowed inside ("Insolvency and Bankruptcy Code").
+const OTHER_ACT: &str = r"(?-i:\p{Lu})[\p{L}\p{M}'’.&/–-]*\s+(?:[\p{L}\p{M}(][\p{L}\p{M}'’.&/()–-]*\s+){0,14}(?-i:Act|Code)(?:\s*,?\s*[0-9]{4})?";
+/// Heads that make "X Act" a back-reference rather than a name ("the said Act").
+const GENERIC_ACT_HEADS: &[&str] = &[
+    "this", "that", "said", "same", "principal", "parent", "present", "amending", "amended", "above", "former",
+    "latter", "relevant", "new", "old", "central", "state", "repealed", "original", "earlier", "later", "special",
+];
 
 struct Law {
     key: &'static str,
@@ -171,7 +180,9 @@ pub(crate) fn matches_law(raw: &str, key: &str) -> bool {
 }
 
 fn numbered_pattern(label: &str) -> String {
-    format!(r"{label}(?P<numbers>{NUMBER}(?:\s*(?:,|and\b|or\b|to\b|&|[-–])\s*{NUMBER}){{0,9}})")
+    // "Section 28 and Section 29", "ss. 21 and 23": the label may repeat between numbers.
+    let repeat = r"(?:(?:sub-)?sections?\s+|ss?\.\s*|articles?\s+)?";
+    format!(r"{label}(?P<numbers>{NUMBER}(?:\s*(?:,|and\b|or\b|to\b|&|[-–])\s*{repeat}{NUMBER}){{0,9}})")
 }
 
 static NUMBER_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i){NUMBER}")).unwrap());
@@ -211,7 +222,8 @@ static PATTERNS: LazyLock<Vec<(CitationKind, Regex)>> = LazyLock::new(|| {
     let patterns = [
         (Reporter, r"(?i)(?:\(\s*[0-9]{4}\s*\)\s*[0-9]+|\b[0-9]{4}\s*\(\s*[0-9]+\s*\))\s*SCC(?:\s*\(\s*(?:Cri|Civ|L\s*&\s*S)\s*\))?\s+[0-9]+\b"),
         (Reporter, r"(?i)\bAIR\s+[0-9]{4}\s+[A-Z]{2,12}\s+[0-9]+\b"),
-        (Reporter, r"(?i)\[\s*(?P<scr_year>[0-9]{4})\s*\]\s*(?P<scr_vol>[0-9]+)\s*SCR\s+(?P<scr_page>[0-9]+)\b"),
+        // [2019] 5 SCR 391, [1964] SCR 203, [1994] 5 Suppl. SCR 465, [1966] Suppl. SCR 230, [2023] 10 S.C.R. 1049
+        (Reporter, r"(?i)\[\s*(?P<scr_year>[0-9]{4})\s*\]\s*(?:(?P<scr_vol>[0-9]+)\s*)?(?P<scr_suppl>Supp(?:l)?\.?\s*)?S\.?\s?C\.?\s?R\.?\s+(?P<scr_page>[0-9]+)\b"),
         (Reporter, r"(?i)\b(?P<scr_year>[0-9]{4})\s+SCR\s*\(\s*(?P<scr_vol>[0-9]+)\s*\)\s*(?P<scr_page>[0-9]+)\b"),
         (Reporter, r"(?i)\b[0-9]{4}\s+SCC\s+OnLine\s+[A-Z]{2,12}(?:[-\s]+[A-Z]{2,12}){0,2}\s+[0-9]+\b"),
         (Reporter, r"(?i)\bJT\s+[0-9]{4}\s*\(\s*[0-9]+\s*\)\s*[A-Z]{2,12}\s+[0-9]+\b"),
@@ -244,8 +256,9 @@ static PATTERNS: LazyLock<Vec<(CitationKind, Regex)>> = LazyLock::new(|| {
 
 static PARTY: LazyLock<Regex> = LazyLock::new(|| {
     let name = r"\p{Lu}[\p{L}\p{M}\p{N}'’/-]*";
-    let abbreviation = r"(?i:(?:Ltd|Pvt|Co|Anr|Ors|Inc|Dr|Mr|Ms|Smt)\.|M/s)";
-    let token = format!(r"(?:{abbreviation}|(?:\p{{Lu}}\.){{1,5}}(?:\s*{name})?|{name})");
+    let abbreviation = r"(?i:(?:Ltd|Pvt|Co|Anr|Ors|Inc|Dr|Mr|Ms|Smt|Md|Mohd|Shri|Sri|Govt|Corpn|Bros|Assn|Nos?|Jt|Addl|Spl|St)\.|M/s)";
+    // Initials may be spaced: "R. K. Zalpuri", "P. S. Sadasivaswamy".
+    let token = format!(r"(?:{abbreviation}|(?:\p{{Lu}}\.\s?){{1,5}}(?:\s*{name})?|{name})");
     let connectors = r"(?:of|the|and|for|in|on|at|de|&)";
     let space = r"[\p{Zs}\t]+";
     let party = format!(r"{token}(?:{space}(?:{connectors}{space}){{0,2}}{token}){{0,8}}");
@@ -293,27 +306,183 @@ fn close_to_reported_case(text: &str, party: &Range<usize>, cases: &[Range<usize
         || next.checked_sub(1).is_some_and(|previous| close(&cases[previous]))
 }
 
+/// A named Act or Code: "Consumer Protection Act", "The Consumer Protection (Amendment) Act",
+/// "Insolvency and Bankruptcy Code". Case-sensitive so that every main word is capitalised.
+const ACT_NAME: &str = r"(?P<act>\p{Lu}[\p{L}\p{M}'’.&-]*(?:\s+(?:(?:of|and|for|the|in|on|to|&)\s+)*\(?\p{Lu}[\p{L}\p{M}'’.&-]*\)?){0,9}\s+(?:Act|Code|Sanhita|Adhiniyam))";
+const ACT_YEAR: &str = r"(?P<act_year>(?:18|19|20)[0-9]{2})\b";
+
+/// An Act named with its year, cited on its own: "the Chit Funds Act 1982".
+static NAMED_ACT: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"\b{ACT_NAME}\s*,?\s*{ACT_YEAR}")).unwrap());
+
+/// A short form defined for an Act: "Consumer Protection Act, 1986 (for short, ‘the Act 1986’)",
+/// "Negotiable Instruments Act, 1881 (hereinafter “the Act”)", "(‘Partnership Act’ for short)".
+static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"\b{ACT_NAME}(?:\s*,?\s*{ACT_YEAR})?\s*\(\s*(?i:(?:for\s+short|in\s+short|hereinafter(?:\s+referred\s+to)?(?:\s+as)?|referred\s+to\s+as)\s*[,:]?\s*)?["“'‘](?P<alias>[^"”'’\n]{{1,40}})["”'’]"#
+    ))
+    .unwrap()
+});
+
+/// Words that open a sentence before a case name rather than belong to it:
+/// "Relying on Ibrat Faizan v. …", "In State of Punjab v. …", "See, Abdulla Kabir v. …".
+static LEADING_CUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:(?:In|See|Also|Cf|Vide|Relying|Reliance|Placing|Following|Referring|Citing|Thus|Hence|Therefore|And|But|Further|Similarly|Likewise|Recently|Again|Earlier|Then|While|Where|When|As|Moreover|However|Learned|Counsel)\b[,\p{Zs}\t]*(?:(?:on|upon|to|in|of|reliance|placed|also)\b[\p{Zs}\t]*)*)+|^(?:\p{Lu}[\p{L}.’']*[\p{Zs}\t]+){1,3}in[\p{Zs}\t]+").unwrap()
+});
+/// Text just before a case name that marks it as a cited precedent.
+static CITING_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:\bin|\bsee|relied\s+(?:up)?on|reliance\s+(?:up)?on|following|followed|referred\s+to|decision\s+(?:of|in)|judgment\s+(?:of|in)|case\s+of|cited|vide|cf\.?)\s*,?\s*(?:the\s+(?:case|decision|judgment)\s+(?:of|in)\s+)?$").unwrap()
+});
+static SUPRA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*,?\s*\(\s*supra\s*\)").unwrap());
+/// Junk that ends the second party: a reporter abbreviation ("… Badri Das AIR"), a
+/// footnote number fused to the last word and anything after it ("… Others34 It"),
+/// or a possessive ("… Govt. of Karnataka’s").
+static TRAILING_JUNK: LazyLock<Regex> = LazyLock::new(|| {
+    // The footnote alternative needs a lowercase letter before the digits, so "3M India" is kept.
+    Regex::new(r"(?:[\p{Zs}\t]+(?P<reporter>(?:AIR|SCC|SCR|JT|SCALE|MANU|INSC|I\.?L\.?R\.?))|\p{Ll}(?P<footnote>[0-9]{1,3}(?:[\p{Zs}\t\p{L}].*)?)|(?P<possessive>[’']s))$").unwrap()
+});
+/// Text before an Act's name that is not part of it: "XVI. ", "Chapter XI of the ",
+/// "In the ", "Court. The ", "List of Acts ", "Partnership Act and the ".
+static ACT_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:.*[.;:)]\s+|.*\b(?:Act|Code)\s+(?:and|or|&)\s+)?(?:the\s+)?(?:(?:(?:PART|Part|CHAPTER|Chapter|SCHEDULE|Schedule)\s+[0-9IVXLCDM]+[A-Z]?\.?\s+(?:of\s+)?|[IVXLCDM]+\.\s+|(?:Under|In|To|Of|List\s+of\s+Acts|Ordinance\s+to)\s+)(?:the\s+)?)*").unwrap()
+});
+static YEAR_REFERENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:act\s*(?:of\s*)?,?\s*(?P<y1>(?:18|19|20)[0-9]{2})|(?P<y2>(?:18|19|20)[0-9]{2})\s+act)$").unwrap());
+
+fn strip_the(text: &str) -> &str {
+    let trimmed = text.trim();
+    ["the ", "The ", "THE "].iter().find_map(|prefix| trimmed.strip_prefix(prefix)).unwrap_or(trimmed).trim()
+}
+
+fn act_key(name: &str) -> String {
+    law_key(strip_the(name))
+}
+
+/// Short forms and dated Acts a judgment defines, used to resolve
+/// "Section 23 of the Act 1986" or "Section 58 of the 2019 Act" to the full Act.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Aliases {
+    /// Normalised short form (without a leading "the") -> law key.
+    names: HashMap<String, String>,
+    /// Year -> the only Act named with that year, or None when two Acts share it.
+    years: HashMap<String, Option<String>>,
+    /// Matches a numbered section followed by one of this document's short forms.
+    pattern: Option<Regex>,
+}
+
+impl Aliases {
+    pub(crate) fn from_pages(pages: &[&str]) -> Self {
+        let mut aliases = Self::default();
+        for text in pages {
+            for capture in NAMED_ACT.captures_iter(text) {
+                let key = act_key(capture.get(0).unwrap().as_str());
+                aliases
+                    .years
+                    .entry(capture["act_year"].to_owned())
+                    .and_modify(|existing| {
+                        if existing.as_deref() != Some(key.as_str()) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(key.clone()));
+            }
+            for capture in DEFINITION.captures_iter(text) {
+                let act = match capture.name("act_year") {
+                    Some(year) => format!("{} {}", &capture["act"], year.as_str()),
+                    None => capture["act"].to_owned(),
+                };
+                let alias = normalize(strip_the(&capture["alias"]));
+                if !alias.is_empty() {
+                    aliases.names.insert(alias, act_key(&act));
+                }
+            }
+        }
+        let mut names: Vec<_> = aliases.names.keys().cloned().collect();
+        // Longest first, so "act 1986" wins over "act".
+        names.sort_unstable_by_key(|name| std::cmp::Reverse(name.len()));
+        let mut alternatives: Vec<String> = names
+            .iter()
+            .map(|name| name.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"[\s,.'’]+"))
+            .collect();
+        alternatives.push(r"act\s*(?:of\s*)?,?\s*(?:18|19|20)[0-9]{2}|(?:18|19|20)[0-9]{2}\s+act".to_owned());
+        let sections = numbered_pattern(SECTION);
+        aliases.pattern = Regex::new(&format!(
+            r"(?i){sections}\s+(?:of\s+)?(?:the\s+)?(?:said\s+)?(?P<alias>{})\b",
+            alternatives.join("|")
+        ))
+        .ok();
+        aliases
+    }
+
+    /// The full law key for a short form or a dated back-reference, if this document defines one.
+    pub(crate) fn resolve(&self, reference: &str) -> Option<String> {
+        let reference = strip_the(reference);
+        let reference = reference.strip_prefix("said ").unwrap_or(reference);
+        if let Some(key) = self.names.get(&normalize(reference)) {
+            return Some(key.clone());
+        }
+        let capture = YEAR_REFERENCE.captures(reference.trim())?;
+        let year = capture.name("y1").or_else(|| capture.name("y2"))?.as_str();
+        self.years.get(year).cloned().flatten()
+    }
+}
+
+/// A statute name the patterns captured is usable as a law only if it reads like a title.
+fn plausible_act(raw_law: &str) -> bool {
+    let words: Vec<&str> = raw_law.split_whitespace().collect();
+    let Some(first) = words.first() else { return false };
+    let head = first.trim_matches(|character: char| !character.is_alphanumeric()).to_lowercase();
+    let dated = words.last().is_some_and(|word| word.trim_matches(',').bytes().all(|byte| byte.is_ascii_digit()));
+    if GENERIC_ACT_HEADS.contains(&head.as_str()) && !dated {
+        return false;
+    }
+    words.iter().all(|word| {
+        let bare = word.trim_matches(|character: char| matches!(character, ',' | '(' | ')'));
+        bare.is_empty()
+            || bare.starts_with(char::is_uppercase)
+            || bare.bytes().all(|byte| byte.is_ascii_digit())
+            || matches!(bare, "of" | "and" | "for" | "the" | "in" | "on" | "to" | "&")
+    })
+}
+
+fn legal_key(legal: &LegalReference) -> String {
+    format!("{} {}", legal.numbers.join(" / "), legal.law)
+}
+
 // `source_page` applies the source-only precision rule for party names. Every
 // party-shaped hit in generated prose is checked, regardless of its position.
-pub(crate) fn hits(text: &str, source_page: Option<usize>) -> Vec<Hit<'_>> {
+pub(crate) fn hits<'a>(text: &'a str, source_page: Option<usize>, aliases: &Aliases) -> Vec<Hit<'a>> {
     let mut hits = Vec::new();
     for (kind, pattern) in PATTERNS.iter() {
         for capture in pattern.captures_iter(text) {
             let span = capture.get(0).unwrap();
             let raw = span.as_str();
-            let legal = capture.name("numbers").map(|matched| LegalReference {
-                numbers: numbers(matched.as_str()),
-                law: law_key(&capture["law"]),
-            });
+            let legal = match capture.name("law") {
+                Some(law) if capture.name("numbers").is_some() => {
+                    let known = LAWS.iter().any(|candidate| candidate.matches(&normalize(law.as_str())));
+                    let resolved = aliases.resolve(law.as_str());
+                    if resolved.is_none() && !known && !plausible_act(law.as_str()) {
+                        continue;
+                    }
+                    Some(LegalReference {
+                        numbers: numbers(&capture["numbers"]),
+                        law: resolved.unwrap_or_else(|| act_key(law.as_str())),
+                    })
+                }
+                _ => None,
+            };
             if source_page.is_some() && legal.is_some() && raw.chars().take(501).count() > 500 {
                 continue;
             }
             let key = if let Some(legal) = &legal {
-                format!("{} {}", legal.numbers.join(" / "), legal.law)
+                legal_key(legal)
             } else if capture.name("year").is_some() {
                 format!("{} insc {}", &capture["year"], &capture["identifier"])
             } else if capture.name("scr_year").is_some() {
-                format!("{} {} scr {}", &capture["scr_year"], &capture["scr_vol"], &capture["scr_page"])
+                let mut parts = vec![&capture["scr_year"]];
+                parts.extend(capture.name("scr_vol").map(|volume| volume.as_str()));
+                parts.extend(capture.name("scr_suppl").map(|_| "suppl"));
+                parts.extend(["scr", &capture["scr_page"]]);
+                parts.join(" ")
             } else if *kind == CitationKind::CourtRule {
                 format!("order {} rule {} {}", normalize(&capture["order"]), normalize(&capture["rule"]), law_key(&capture["law"]))
             } else {
@@ -321,6 +490,33 @@ pub(crate) fn hits(text: &str, source_page: Option<usize>) -> Vec<Hit<'_>> {
             };
             hits.push(Hit { kind: *kind, raw, key, range: span.range(), legal });
         }
+    }
+
+    // Sections cited through a defined short form or a dated back-reference.
+    if let Some(pattern) = &aliases.pattern {
+        for capture in pattern.captures_iter(text) {
+            let span = capture.get(0).unwrap();
+            if hits.iter().any(|hit| hit.legal.is_some() && hit.range.start == span.start()) {
+                continue;
+            }
+            let Some(law) = aliases.resolve(&capture["alias"]) else { continue };
+            let legal = LegalReference { numbers: numbers(&capture["numbers"]), law };
+            hits.push(Hit { kind: CitationKind::Statute, raw: span.as_str(), key: legal_key(&legal), range: span.range(), legal: Some(legal) });
+        }
+    }
+
+    // Acts cited by name and year without a section.
+    for capture in NAMED_ACT.captures_iter(text) {
+        let span = capture.get(0).unwrap();
+        let prefix = ACT_PREFIX.find(span.as_str()).map_or(0, |prefix| prefix.end());
+        let act = &capture["act"][prefix.min(capture["act"].len())..];
+        let balanced = act.matches('(').count() == act.matches(')').count();
+        if prefix >= capture["act"].len() || !balanced || !act.starts_with(char::is_uppercase) || !plausible_act(act) {
+            continue;
+        }
+        let range = span.start() + prefix..span.end();
+        let raw = &text[range.clone()];
+        hits.push(Hit { kind: CitationKind::Act, raw, key: act_key(raw), range, legal: None });
     }
 
     let mut reported_cases: Vec<_> = hits
@@ -331,14 +527,34 @@ pub(crate) fn hits(text: &str, source_page: Option<usize>) -> Vec<Hit<'_>> {
     reported_cases.sort_unstable_by_key(|span| span.start);
     for capture in PARTY.captures_iter(text) {
         let span = capture.get(0).unwrap();
-        if source_page.is_none_or(|page| page <= 2)
-            || close_to_reported_case(text, &span.range(), &reported_cases)
-        {
+        let left = capture.name("left").unwrap();
+        let right = capture.name("right").unwrap();
+        // Drop sentence openers absorbed into the first party, and a reporter
+        // abbreviation absorbed into the second.
+        let cue = LEADING_CUE.find(left.as_str()).map_or(0, |cue| cue.end());
+        if cue >= left.as_str().len() {
+            continue;
+        }
+        let trailing = TRAILING_JUNK.captures(right.as_str()).map_or(0, |junk| {
+            let reporter = junk.name("reporter").map(|_| junk.get(0).unwrap().len());
+            reporter.or_else(|| junk.name("footnote").or_else(|| junk.name("possessive")).map(|found| found.len())).unwrap_or(0)
+        });
+        if trailing >= right.as_str().len() {
+            continue;
+        }
+        let range = span.start() + cue..span.end() - trailing;
+        let (left_name, right_name) = (&left.as_str()[cue..], &right.as_str()[..right.as_str().len() - trailing]);
+        let mut before = span.start().saturating_sub(40);
+        while !text.is_char_boundary(before) {
+            before += 1;
+        }
+        let cited = cue > 0 || CITING_CONTEXT.is_match(&text[before..span.start()]) || SUPRA.is_match(&text[range.end..]);
+        if source_page.is_none_or(|page| page <= 2) || cited || close_to_reported_case(text, &range, &reported_cases) {
             hits.push(Hit {
                 kind: CitationKind::Party,
-                raw: span.as_str(),
-                key: format!("{} v {}", normalize(&capture["left"]), normalize(&capture["right"])),
-                range: span.range(),
+                raw: &text[range.clone()],
+                key: format!("{} v {}", normalize(left_name), normalize(right_name)),
+                range,
                 legal: None,
             });
         }
@@ -356,11 +572,17 @@ pub(crate) fn kanoon_url(citation: &str) -> String {
 }
 
 pub(crate) fn extract_ledger(pages: &[&str]) -> Vec<Citation> {
+    extract_ledger_with(pages, &Aliases::from_pages(pages))
+}
+
+/// Extracts a ledger using short forms defined elsewhere, e.g. the whole
+/// judgment's aliases when only a few retrieved passages are scanned.
+pub(crate) fn extract_ledger_with(pages: &[&str], aliases: &Aliases) -> Vec<Citation> {
     let mut ledger: Vec<Citation> = Vec::new();
     let mut indices = HashMap::new();
     for (page_index, text) in pages.iter().enumerate() {
         let page = page_index + 1;
-        for hit in hits(text, Some(page)) {
+        for hit in hits(text, Some(page), aliases) {
             let index = *indices.entry((hit.kind, hit.key.clone())).or_insert_with(|| {
                 let index = ledger.len();
                 ledger.push(Citation {
@@ -424,7 +646,9 @@ mod tests {
                     2024:DHC:123; 2024:CHC-AS:1; sections 4(2) and 5 of the Negotiable Instruments Act, 1881; \
                     Order XXXIX Rule 1 CPC; Writ Petition (Criminal) No. 76 of 2016";
         let ledger = extract_ledger(&[text]);
-        assert_eq!(ledger.len(), 13, "{ledger:#?}");
+        // 13 citations plus the Act itself, now listed as an Act citation.
+        assert_eq!(ledger.len(), 14, "{ledger:#?}");
+        assert!(ledger.iter().any(|citation| citation.kind == CitationKind::Act && citation.raw == "Negotiable Instruments Act, 1881"));
         let neutral = ledger.iter().find(|citation| citation.raw == "2023INSC123").unwrap();
         assert_eq!(neutral.occurrences.len(), 2);
     }
@@ -443,5 +667,83 @@ mod tests {
         let ledger = extract_ledger(&["", "", "Counsel relied on Tara Sen v. A.B.\nRiver Works Pvt. Ltd. & Ors., (2017) 8 SCC 746."]);
         let party = ledger.iter().find(|citation| citation.kind == CitationKind::Party).unwrap();
         assert_eq!(party.key, "tara sen v a b river works pvt ltd ors");
+    }
+
+    fn raws(ledger: &[Citation], kind: CitationKind) -> Vec<&str> {
+        ledger.iter().filter(|citation| citation.kind == kind).map(|citation| citation.raw.as_str()).collect()
+    }
+
+    #[test]
+    fn recognizes_scr_citations_without_volume_or_in_supplementary_volumes() {
+        let ledger = extract_ledger(&["AIR 1963 SC 1558 : [1964] SCR 203; [1994] 5 Suppl. SCR 465; [1966] Suppl. SCR 230; [2023] 10 S.C.R. 1049"]);
+        let keys: Vec<_> = ledger.iter().filter(|citation| citation.kind == CitationKind::Reporter).map(|citation| citation.key.as_str()).collect();
+        assert_eq!(keys, ["air 1963 sc 1558", "1964 scr 203", "1994 5 suppl scr 465", "1966 suppl scr 230", "2023 10 scr 1049"]);
+    }
+
+    #[test]
+    fn resolves_defined_short_forms_and_dated_back_references() {
+        let pages = [
+            "This appeal arises under the Consumer Protection Act, 1986 (for short, ‘the Act 1986’) and the Negotiable Instruments Act, 1881 (hereinafter “NI Act”).",
+            "As per Section 23 of the Act 1986, an appeal lies. Section 2(1)(d) of the Act of 1986 defines a consumer. Section 138 of the NI Act applies. Section 9 of the Act is ambiguous.",
+        ];
+        let ledger = extract_ledger(&pages);
+        let statutes: Vec<_> = ledger.iter().filter(|citation| citation.kind == CitationKind::Statute).map(|citation| citation.key.as_str()).collect();
+        assert_eq!(statutes, ["23 consumer protection act 1986", "2 1 d consumer protection act 1986", "138 negotiable instruments act 1881"]);
+        assert_eq!(raws(&ledger, CitationKind::Act), ["Consumer Protection Act, 1986", "Negotiable Instruments Act, 1881"]);
+    }
+
+    #[test]
+    fn finds_acts_named_without_a_year_and_repeated_section_labels() {
+        let ledger = extract_ledger(&["The foreman acts under Section 28 and Section 29 of the Chit Fund Act. Section 101 and 102 of the Evidence Act apply. Section 4 of the said Act does not."]);
+        let statutes: Vec<_> = ledger.iter().filter(|citation| citation.kind == CitationKind::Statute).map(|citation| citation.key.as_str()).collect();
+        assert_eq!(statutes, ["28 / 29 chit fund act", "101 / 102 evidence act"]);
+    }
+
+    #[test]
+    fn trims_act_names_to_the_title() {
+        let ledger = extract_ledger(&["XVI. Model Prisons Act, 2023 and Chapter XI of the Indian Contract Act, 1872. Partnership Act and the Limited Liability Partnership Act, 2008. In the Finance Act, 2017."]);
+        assert_eq!(raws(&ledger, CitationKind::Act), ["Model Prisons Act, 2023", "Indian Contract Act, 1872", "Limited Liability Partnership Act, 2008", "Finance Act, 2017"]);
+    }
+
+    #[test]
+    fn trims_case_names_and_keeps_distant_cited_cases() {
+        let far = "x ".repeat(150);
+        let text = format!(
+            "{far}Relying on Ibrat Faizan v. Omaxe Buildhome Private Limited, the Court ruled. {far}In State of Jammu & Kashmir vs. R. K. Zalpuri and others the point arose. \
+             {far}The Constitution Bench in Rojer Mathew v. South Indian Bank Limited held so. {far}see Lilavathi v. Kiritlal (supra). \
+             {far}In Hari Narain v. Badri Das AIR 1963 SC 1558 it was held. {far}State of Kerala v. N.M. Thomas30 was cited. {far}Appellant v. Respondent is a heading."
+        );
+        let ledger = extract_ledger(&["", "", &text]);
+        assert_eq!(raws(&ledger, CitationKind::Party), [
+            "Ibrat Faizan v. Omaxe Buildhome Private Limited",
+            "State of Jammu & Kashmir vs. R. K. Zalpuri",
+            "Rojer Mathew v. South Indian Bank Limited",
+            "Lilavathi v. Kiritlal",
+            "Hari Narain v. Badri Das",
+        ]);
+    }
+
+    /// The Supreme Court Reports "Case Law Reference" table lists every precedent the editors
+    /// found in the judgment; the ledger must contain all of them.
+    #[test]
+    fn finds_every_scr_case_law_reference_in_real_judgments() {
+        for (file, expected) in [
+            ("scr-2023-10-1049-1082.pdf", &[
+                "[1989] 1 SCR 396", "[1975] 2 SCR 356", "[2007] 3 SCR 711", "[2013] 9 SCR 609", "[2014] 1 SCR 987", "[2015] 12 SCR 285",
+                "[2018] 3 SCR 640", "[2019] 5 SCR 391", "[2020] 2 SCR 597", "(2022) 2 SCC 25", "(2021) 13 SCC 543", "[2011] 7 SCR 611",
+                "[1964] SCR 203", "[1991] 2 SCR 563", "[2009] 16 SCR 111", "[2013] 6 SCR 496", "[2019] 15 SCR 1", "[1994] 5 Suppl. SCR 465",
+                "[2008] 10 SCR 454", "[1995] 3 SCR 964",
+            ][..]),
+            ("scr-2023-10-1155-1173.pdf", &["[1965] SCR 366"][..]),
+        ] {
+            let bytes = std::fs::read(format!("{}/fixtures/test-pdfs/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let pages = crate::extract::extract_pages(file, &bytes).unwrap();
+            let texts: Vec<_> = pages.iter().map(String::as_str).collect();
+            let ledger = extract_ledger(&texts);
+            let keys: Vec<_> = ledger.iter().map(|citation| normalize(&citation.raw)).collect();
+            for citation in expected {
+                assert!(keys.contains(&normalize(citation)), "{file}: missing {citation}");
+            }
+        }
     }
 }

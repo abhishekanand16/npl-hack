@@ -1,5 +1,5 @@
 use crate::citations::{
-    Citation, CitationKind, Hit, LegalReference, contains_normalized, hits, kanoon_url,
+    Aliases, Citation, CitationKind, Hit, LegalReference, contains_normalized, hits, kanoon_url,
     law_pattern, matches_law, normalize, numbered_references,
 };
 use serde::Serialize;
@@ -40,10 +40,18 @@ struct PageIndex {
 pub(crate) struct Verifier {
     ledger_ids: HashMap<CitationKind, HashMap<String, usize>>,
     page_index: Vec<PageIndex>,
+    aliases: Aliases,
 }
 
 impl Verifier {
     pub(crate) fn new(pages: &[String], ledger: &[Citation]) -> Self {
+        let texts: Vec<_> = pages.iter().map(String::as_str).collect();
+        Self::with_aliases(pages, ledger, Aliases::from_pages(&texts))
+    }
+
+    /// Builds a verifier that resolves short forms ("the Act 1986") with `aliases`,
+    /// which may come from a larger document than `pages`.
+    pub(crate) fn with_aliases(pages: &[String], ledger: &[Citation], aliases: Aliases) -> Self {
         let mut ledger_ids: HashMap<_, HashMap<_, _>> = HashMap::new();
         let mut explicit_laws = HashMap::new();
         for citation in ledger {
@@ -62,7 +70,11 @@ impl Verifier {
                 NumberedMention { kind, range, numbers, explicit_law: explicit_law.map(|law| (*law).to_owned()) }
             }).collect(),
         }).collect();
-        Self { ledger_ids, page_index }
+        Self { ledger_ids, page_index, aliases }
+    }
+
+    pub(crate) fn aliases(&self) -> &Aliases {
+        &self.aliases
     }
 
     pub(crate) fn appears_in_preamble(&self, value: &str) -> bool {
@@ -72,7 +84,7 @@ impl Verifier {
 
     pub(crate) fn check(&self, pages: &[String], text: &str) -> CheckedCitations {
         let mut checked = CheckedCitations::default();
-        for hit in hits(text, None) {
+        for hit in hits(text, None, &self.aliases) {
             let source_id = self.ledger_ids.get(&hit.kind).and_then(|ids| ids.get(&hit.key)).copied();
             let verified = source_id.is_some() || self.appears_in_source(pages, &hit);
             let span = CitationSpan {
@@ -118,6 +130,12 @@ impl Verifier {
                 .map(|alias| alias.range())
                 .collect();
             for mention in mentions {
+                // The ledger already tied this mention to the law, e.g. "Section 23 of the
+                // Act 1986" resolved to the Consumer Protection Act, 1986.
+                if mention.explicit_law.as_ref() == Some(&legal.law) {
+                    found.extend(mention.numbers.iter().map(String::as_str));
+                    continue;
+                }
                 let next = aliases.partition_point(|alias| alias.start < mention.range.start);
                 let close = |alias: &Range<usize>| {
                     let start = alias.start.min(mention.range.start);
@@ -181,7 +199,9 @@ mod tests {
         let pages = vec!["Section 4 BNS applies. The IPC is discussed generally. AIR 1999 SC 99999. 2023INSC123.".to_owned()];
         let verifier = verifier(&pages);
         let checked = verifier.check(&pages, "Section 4 IPC; Section 4 of Bharatiya Nyaya Sanhita, 2022; AIR 1999 SC 9999; 2023 INSC 123");
-        assert_eq!(checked.invented.len(), 3);
+        // The wrong-year Act is flagged both as a section reference and as an Act citation.
+        let invented: Vec<_> = checked.invented.iter().map(|span| span.raw.as_str()).collect();
+        assert_eq!(invented, ["Section 4 IPC", "Section 4 of Bharatiya Nyaya Sanhita, 2022", "Bharatiya Nyaya Sanhita, 2022", "AIR 1999 SC 9999"]);
         assert_eq!(checked.verified[0].raw, "2023 INSC 123");
     }
 }

@@ -202,9 +202,10 @@ impl AnswerResponse {
         if !checked.verified.is_empty() {
             let texts: Vec<_> = result.passages.iter().filter(|passage| ids.contains(&passage.id))
                 .map(|passage| passage.text.as_str()).collect();
-            let source_ledger = crate::citations::extract_ledger(&texts);
+            let aliases = judgment.verifier.aliases().clone();
+            let source_ledger = crate::citations::extract_ledger_with(&texts, &aliases);
             let pages: Vec<_> = texts.into_iter().map(str::to_owned).collect();
-            let passage_verifier = crate::verify::Verifier::new(&pages, &source_ledger);
+            let passage_verifier = crate::verify::Verifier::with_aliases(&pages, &source_ledger, aliases);
             if !passage_verifier.check(&pages, &draft.answer).invented.is_empty() {
                 return result;
             }
