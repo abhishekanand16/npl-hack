@@ -21,10 +21,10 @@ use crate::{
 };
 use regex::Regex;
 use serde::Serialize;
-use std::{collections::BTreeMap, error::Error, fs, ops::Range, path::Path, sync::LazyLock};
+use std::{collections::{BTreeMap, HashSet}, error::Error, fs, ops::Range, path::Path, sync::LazyLock};
 
 /// "Case Law Reference" in older SCR volumes, "Case Law Cited" in the Digital SCR format.
-static TABLE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)case\s+law\s+(?:reference|cited)").unwrap());
+static TABLE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bcase\s+law\s+(?:reference|cited)\b").unwrap());
 /// The table ends where the jurisdiction line ("CIVIL APPELLATE JURISDICTION", "INHERENT
 /// JURISDICTION") or the Digital SCR "List of Acts" begins.
 static TABLE_END: LazyLock<Regex> =
@@ -122,7 +122,9 @@ fn table_ranges(pages: &[String]) -> Vec<(usize, Range<usize>)> {
             None => ranges.push((index, from..text.len())),
         }
     }
-    ranges
+    // A prose mention of "case law cited" is not a reference table. Never
+    // remove pages from the body unless a closing heading confirms the table.
+    Vec::new()
 }
 
 fn blank(text: &str, range: &Range<usize>) -> String {
@@ -152,13 +154,16 @@ fn score_table(name: &str, pages: &[String]) -> Option<TableScore> {
     let mut truth: Vec<(Vec<String>, String)> = Vec::new();
     for (page, range) in &ranges {
         let table = &pages[*page][range.clone()];
-        score.citation_like += CITATION_LIKE.find_iter(table).count();
+        let candidates: Vec<_> = CITATION_LIKE.find_iter(table).map(|candidate| candidate.range()).collect();
+        let mut parsed = HashSet::new();
+        score.citation_like += candidates.len();
         let mut previous_end: Option<usize> = None;
         for hit in hits(table, None, &aliases) {
             if !matches!(hit.kind, CitationKind::Reporter | CitationKind::Neutral) {
                 continue;
             }
-            score.parsed += 1;
+            let first = candidates.partition_point(|candidate| candidate.end <= hit.range.start);
+            parsed.extend(candidates[first..].iter().take_while(|candidate| candidate.start < hit.range.end).map(|candidate| candidate.start));
             let raw = hit.raw.split_whitespace().collect::<Vec<_>>().join(" ");
             let parallel = previous_end.is_some_and(|end| table[end..hit.range.start].trim() == ":");
             match truth.last_mut() {
@@ -171,8 +176,15 @@ fn score_table(name: &str, pages: &[String]) -> Option<TableScore> {
             }
             previous_end = Some(hit.range.end);
         }
+        score.parsed += parsed.len();
     }
-    truth.dedup_by(|later, earlier| later.0 == earlier.0);
+    let mut groups = HashSet::new();
+    truth.retain(|(keys, _)| {
+        let mut group = keys.clone();
+        group.sort_unstable();
+        group.dedup();
+        groups.insert(group)
+    });
     if let Some((year, volume, first, last)) = own_pages(name) {
         let prefix = format!("{year} {volume} scr ");
         truth.retain(|(keys, _)| {
@@ -181,7 +193,6 @@ fn score_table(name: &str, pages: &[String]) -> Option<TableScore> {
             })
         });
     }
-    score.parsed = score.parsed.min(score.citation_like);
     score.cases = truth.len();
     let mut body = pages.to_vec();
     for (page, range) in &ranges {
@@ -322,9 +333,11 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         let judgment = Judgment::new(pages);
         report.ledger_entries += judgment.citations.len();
-        let entries: Vec<_> = judgment.citations.iter().collect();
-        for _ in 0..3.min(entries.len()) {
-            let citation = entries[random.next(entries.len() as u64) as usize];
+        let mut entries: Vec<_> = judgment.citations.iter().collect();
+        for index in 0..3.min(entries.len()) {
+            let selected = index + random.next((entries.len() - index) as u64) as usize;
+            entries.swap(index, selected);
+            let citation = entries[index];
             report.precision_sample.push(SampleEntry {
                 judgment: name.clone(),
                 kind: citation.kind,
@@ -375,4 +388,26 @@ fn print_summary(report: &Report) {
         );
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_only_parsed_reference_candidates_and_deduplicates_precedents() {
+        let pages = vec![
+            "Case Law Reference: [2001] 1 SCR 25; 2002 SCR (2) 27; [1999] Unknown 42; [2001] 1 SCR 25. CIVIL APPELLATE JURISDICTION. The body cites [2001] 1 SCR 25.".to_owned(),
+        ];
+        let score = score_table("example", &pages).unwrap();
+        assert_eq!((score.citation_like, score.parsed), (3, 2));
+        assert_eq!(score.cases, 2);
+        assert_eq!((score.findable, score.found_in_body), (1, 1));
+    }
+
+    #[test]
+    fn leaves_unterminated_reference_mentions_in_the_body() {
+        let pages = vec!["The court considered the case law cited by counsel.".to_owned()];
+        assert!(score_table("example", &pages).is_none());
+    }
 }
